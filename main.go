@@ -95,6 +95,73 @@ func openBrowser(urlStr string) error {
 	return cmd.Start()
 }
 
+func findBrowser() (string, error) {
+	var pathNames []string
+	switch runtime.GOOS {
+	case "windows":
+		pathNames = []string{"chrome.exe", "msedge.exe", "brave.exe", "chromium.exe"}
+	case "darwin":
+		pathNames = []string{"google-chrome", "microsoft-edge", "brave-browser", "chromium"}
+	default: // Linux, etc.
+		pathNames = []string{
+			"google-chrome", "google-chrome-stable",
+			"chromium", "chromium-browser",
+			"microsoft-edge", "microsoft-edge-stable",
+			"brave-browser", "brave",
+		}
+	}
+
+	for _, name := range pathNames {
+		if path, err := exec.LookPath(name); err == nil {
+			return path, nil
+		}
+	}
+
+	var paths []string
+	switch runtime.GOOS {
+	case "windows":
+		programFiles := os.Getenv("ProgramFiles")
+		programFilesX86 := os.Getenv("ProgramFiles(x86)")
+		localAppData := os.Getenv("LocalAppData")
+
+		dirs := []string{programFiles, programFilesX86, localAppData}
+		for _, dir := range dirs {
+			if dir == "" {
+				continue
+			}
+			paths = append(paths, filepath.Join(dir, "Google", "Chrome", "Application", "chrome.exe"))
+			paths = append(paths, filepath.Join(dir, "Microsoft", "Edge", "Application", "msedge.exe"))
+			paths = append(paths, filepath.Join(dir, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"))
+			paths = append(paths, filepath.Join(dir, "Chromium", "Application", "chrome.exe"))
+		}
+	case "darwin":
+		paths = []string{
+			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+			"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+			"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		}
+	default: // Linux
+		paths = []string{
+			"/usr/bin/google-chrome",
+			"/usr/bin/google-chrome-stable",
+			"/usr/bin/chromium",
+			"/usr/bin/chromium-browser",
+			"/usr/bin/microsoft-edge",
+			"/usr/bin/microsoft-edge-stable",
+			"/usr/bin/brave-browser",
+		}
+	}
+
+	for _, path := range paths {
+		if _, err := os.Stat(path); err == nil {
+			return path, nil
+		}
+	}
+
+	return "", fmt.Errorf("could not find a supported browser (Google Chrome, Chromium, Edge, or Brave)")
+}
+
 func printHelp() {
 	helpLines := []string{
 		"usage: gp-saml-gui [-h] [--no-verify] [-C COOKIES | -K] [-p | -g] [-c CERT]",
@@ -482,8 +549,19 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Got SAML %s, opening browser...\n", samlMethod)
 	}
 
+	// Find browser path
+	browserPath, err := findBrowser()
+	if err != nil {
+		log.Fatalf("Error: %v\n\nPlease install Google Chrome, Chromium, Microsoft Edge, or Brave.", err)
+	}
+
+	if verbose > 1 {
+		fmt.Fprintf(os.Stderr, "Using browser executable: %s\n", browserPath)
+	}
+
 	// Set up chromedp
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(browserPath),
 		chromedp.UserAgent(userAgent),
 	)
 
