@@ -96,38 +96,43 @@ func openBrowser(urlStr string) error {
 }
 
 func printHelp() {
-	fmt.Println(`usage: gp-saml-gui [-h] [--no-verify] [-C COOKIES | -K] [-p | -g] [-c CERT]
-                   [--key KEY] [-v] [-q] [-x | -P | -S | -E] [-u]
-                   [--clientos {Windows,Linux,Mac}] [-f EXTRA] [--headless]
-                   server [openconnect_extra [openconnect_extra ...]]
-
-positional arguments:
-  server                GlobalProtect server (portal or gateway)
-  openconnect_extra     Extra arguments to include in output OpenConnect command-line
-
-options:
-  -h, --help            show this help message and exit
-  --no-verify           Ignore invalid server certificate
-  -C, --cookies COOKIES Use and store cookies in this directory profile
-  -K, --no-cookies      Don't use or store cookies at all
-  -i, --ignore-redirects Use specified gateway hostname as server, ignoring redirects
-  -g, --gateway         SAML auth to gateway
-  -p, --portal          SAML auth to portal (default)
-  -c, --cert CERT       PEM file containing client certificate (and optionally private key)
-  -k, --key KEY         PEM file containing client private key
-  -v, --verbose         Increase verbosity of explanatory output (can be specified multiple times)
-  -q, --quiet           Reduce verbosity to a minimum
-  -x, --external        Launch external browser (for debugging)
-  -P, --pkexec-openconnect Use PolicyKit to exec openconnect
-  -S, --sudo-openconnect Use sudo to exec openconnect
-  -E, --exec-openconnect Execute openconnect directly
-  -u, --uri             Treat server as the complete URI of the SAML entry point
-  --clientos OS         clientos value to send (default: matched to platform)
-  -f, --field EXTRA     Extra form field(s) to pass to include in the login query string (e.g. -f name=value)
-  --allow-insecure-crypto Allow use of insecure renegotiation or ancient ciphers
-  --user-agent UA       Use the provided string as the HTTP User-Agent header
-  --no-proxy            Disable system proxy settings
-  --headless            Run the browser in headless mode`)
+	helpLines := []string{
+		"usage: gp-saml-gui [-h] [--no-verify] [-C COOKIES | -K] [-p | -g] [-c CERT]",
+		"                   [--key KEY] [-v] [-q] [-x | -P | -S | -E] [-u]",
+		"                   [--clientos {Windows,Linux,Mac}] [-f EXTRA] [--headless]",
+		"                   server [openconnect_extra [openconnect_extra ...]]",
+		"",
+		"positional arguments:",
+		"  server                GlobalProtect server (portal or gateway)",
+		"  openconnect_extra     Extra arguments to include in output OpenConnect command-line",
+		"",
+		"options:",
+		"  -h, --help            show this help message and exit",
+		"  --no-verify           Ignore invalid server certificate",
+		"  -C, --cookies COOKIES Use and store cookies in this directory profile",
+		"  -K, --no-cookies      Don't use or store cookies at all",
+		"  -i, --ignore-redirects Use specified gateway hostname as server, ignoring redirects",
+		"  -g, --gateway         SAML auth to gateway",
+		"  -p, --portal          SAML auth to portal (default)",
+		"  -c, --cert CERT       PEM file containing client certificate (and optionally private key)",
+		"  -k, --key KEY         PEM file containing client private key",
+		"  -v, --verbose         Increase verbosity of explanatory output (can be specified multiple times)",
+		"  -q, --quiet           Reduce verbosity to a minimum",
+		"  -x, --external        Launch external browser (for debugging)",
+		"  -P, --pkexec-openconnect Use PolicyKit to exec openconnect",
+		"  -S, --sudo-openconnect Use sudo to exec openconnect",
+		"  -E, --exec-openconnect Execute openconnect directly",
+		"  -u, --uri             Treat server as the complete URI of the SAML entry point",
+		"  --clientos OS         clientos value to send (default: matched to platform)",
+		"  -f, --field EXTRA     Extra form field(s) to pass to include in the login query string (e.g. -f name=value)",
+		"  --allow-insecure-crypto Allow use of insecure renegotiation or ancient ciphers",
+		"  --user-agent UA       Use the provided string as the HTTP User-Agent header",
+		"  --no-proxy            Disable system proxy settings",
+		"  --headless            Run the browser in headless mode",
+	}
+	for _, line := range helpLines {
+		fmt.Println(line)
+	}
 }
 
 func main() {
