@@ -1,0 +1,33 @@
+version: '3'
+
+vars:
+  EXE: '{{if or (eq .OS "windows") (eq .OS "Windows_NT")}}.exe{{else}}{{end}}'
+
+tasks:
+  default:
+    cmds:
+      - task: test
+      - task: build
+
+  build:
+    desc: Build the gp-saml-gui executable
+    cmds:
+      - go build -o gp-saml-gui{{.EXE}} main.go
+    generates:
+      - gp-saml-gui{{.EXE}}
+
+  test:
+    desc: Run unit tests
+    cmds:
+      - go test -v ./...
+
+  tidy:
+    desc: Tidy Go modules
+    cmds:
+      - go mod tidy
+
+  clean:
+    desc: Clean build artifacts
+    cmds:
+      - go clean
+      - rm -f gp-saml-gui gp-saml-gui.exe
