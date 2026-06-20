@@ -162,12 +162,75 @@ func findBrowser() (string, error) {
 	return "", fmt.Errorf("could not find a supported browser (Google Chrome, Chromium, Edge, or Brave)")
 }
 
+func getDefaultUserDataDir(browserPath string) string {
+	name := strings.ToLower(filepath.Base(browserPath))
+	var browserType string
+	if strings.Contains(name, "edge") || strings.Contains(name, "msedge") {
+		browserType = "edge"
+	} else if strings.Contains(name, "brave") {
+		browserType = "brave"
+	} else if strings.Contains(name, "chromium") {
+		browserType = "chromium"
+	} else {
+		browserType = "chrome"
+	}
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+
+	switch runtime.GOOS {
+	case "windows":
+		localAppData := os.Getenv("LocalAppData")
+		if localAppData == "" {
+			localAppData = filepath.Join(home, "AppData", "Local")
+		}
+		switch browserType {
+		case "edge":
+			return filepath.Join(localAppData, "Microsoft", "Edge", "User Data")
+		case "brave":
+			return filepath.Join(localAppData, "BraveSoftware", "Brave-Browser", "User Data")
+		case "chromium":
+			return filepath.Join(localAppData, "Chromium", "User Data")
+		default: // chrome
+			return filepath.Join(localAppData, "Google", "Chrome", "User Data")
+		}
+	case "darwin":
+		switch browserType {
+		case "edge":
+			return filepath.Join(home, "Library", "Application Support", "Microsoft Edge")
+		case "brave":
+			return filepath.Join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser")
+		case "chromium":
+			return filepath.Join(home, "Library", "Application Support", "Chromium")
+		default: // chrome
+			return filepath.Join(home, "Library", "Application Support", "Google", "Chrome")
+		}
+	default: // Linux
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			configDir = filepath.Join(home, ".config")
+		}
+		switch browserType {
+		case "edge":
+			return filepath.Join(configDir, "microsoft-edge")
+		case "brave":
+			return filepath.Join(configDir, "BraveSoftware", "Brave-Browser")
+		case "chromium":
+			return filepath.Join(configDir, "chromium")
+		default: // chrome
+			return filepath.Join(configDir, "google-chrome")
+		}
+	}
+}
+
 func printHelp() {
 	helpLines := []string{
 		"usage: gp-saml-gui [-h] [--no-verify] [-C COOKIES | -K] [-p | -g] [-c CERT]",
 		"                   [--key KEY] [-v] [-q] [-x | -P | -S | -E] [-u]",
 		"                   [--clientos {Windows,Linux,Mac}] [-f EXTRA] [--headless]",
-		"                   server [openconnect_extra [openconnect_extra ...]]",
+		"                   [--use-system-profile] server [openconnect_extra [openconnect_extra ...]]",
 		"",
 		"positional arguments:",
 		"  server                GlobalProtect server (portal or gateway)",
@@ -196,6 +259,7 @@ func printHelp() {
 		"  --user-agent UA       Use the provided string as the HTTP User-Agent header",
 		"  --no-proxy            Disable system proxy settings",
 		"  --headless            Run the browser in headless mode",
+		"  --use-system-profile  Use the system's default browser profile directory",
 	}
 	for _, line := range helpLines {
 		fmt.Println(line)
@@ -222,6 +286,7 @@ func main() {
 		userAgent           = "PAN GlobalProtect"
 		noProxy             bool
 		headless            bool
+		useSystemProfile    bool
 		openconnectExtra    []string
 	)
 
@@ -352,6 +417,8 @@ func main() {
 				noProxy = true
 			case "--headless":
 				headless = true
+			case "--use-system-profile":
+				useSystemProfile = true
 			default:
 				log.Fatalf("Unknown flag: %s", arg)
 			}
@@ -559,8 +626,36 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Using browser executable: %s\n", browserPath)
 	}
 
-	// Set up chromedp
-	opts := append(chromedp.DefaultExecAllocatorOptions[:],
+	// Define custom allocator options based on chromedp.DefaultExecAllocatorOptions
+	// but omitting Flag("disable-extensions", true) to keep extensions (e.g. Bitwarden) enabled.
+	customOpts := []chromedp.ExecAllocatorOption{
+		chromedp.NoFirstRun,
+		chromedp.NoDefaultBrowserCheck,
+		chromedp.Flag("disable-background-networking", true),
+		chromedp.Flag("enable-features", "NetworkService,NetworkServiceInProcess"),
+		chromedp.Flag("disable-background-timer-throttling", true),
+		chromedp.Flag("disable-backgrounding-occluded-windows", true),
+		chromedp.Flag("disable-breakpad", true),
+		chromedp.Flag("disable-client-side-phishing-detection", true),
+		chromedp.Flag("disable-component-extensions-with-background-pages", true),
+		chromedp.Flag("disable-default-apps", true),
+		chromedp.Flag("disable-dev-shm-usage", true),
+		chromedp.Flag("disable-features", "TranslateUI,BraveAds,BraveRewards"),
+		chromedp.Flag("disable-hang-monitor", true),
+		chromedp.Flag("disable-ipc-flooding-protection", true),
+		chromedp.Flag("disable-popup-blocking", true),
+		chromedp.Flag("disable-prompt-on-repost", true),
+		chromedp.Flag("disable-renderer-backgrounding", true),
+		chromedp.Flag("disable-sync", true),
+		chromedp.Flag("force-color-profile", "srgb"),
+		chromedp.Flag("metrics-recording-only", true),
+		chromedp.Flag("safebrowsing-disable-auto-update", true),
+		chromedp.Flag("enable-automation", true),
+		chromedp.Flag("password-store", "basic"),
+		chromedp.Flag("use-mock-keychain", true),
+	}
+
+	opts := append(customOpts,
 		chromedp.ExecPath(browserPath),
 		chromedp.UserAgent(userAgent),
 	)
@@ -579,14 +674,34 @@ func main() {
 		opts = append(opts, chromedp.Flag("headless", false))
 	}
 
-	if !noCookies && cookiesPath != "" {
-		profileDir := cookiesPath
-		if fi, err := os.Stat(cookiesPath); err == nil && !fi.IsDir() {
-			profileDir = cookiesPath + "_profile"
-		} else if err != nil && os.IsNotExist(err) {
-			profileDir = cookiesPath + "_profile"
+	if useSystemProfile {
+		systemDir := getDefaultUserDataDir(browserPath)
+		if systemDir != "" {
+			fmt.Fprintf(os.Stderr, "WARNING: Using the system browser profile: %s\n", systemDir)
+			fmt.Fprintln(os.Stderr, "Please ensure all other instances of this browser are closed before starting, otherwise it may fail to automate.")
+			opts = append(opts, chromedp.UserDataDir(systemDir))
+		} else {
+			fmt.Fprintln(os.Stderr, "WARNING: Could not locate system browser profile. Falling back to persistent profile.")
+			if !noCookies && cookiesPath != "" {
+				profileDir := cookiesPath
+				if fi, err := os.Stat(cookiesPath); err == nil && !fi.IsDir() {
+					profileDir = cookiesPath + "_profile"
+				} else if err != nil && os.IsNotExist(err) {
+					profileDir = cookiesPath + "_profile"
+				}
+				opts = append(opts, chromedp.UserDataDir(profileDir))
+			}
 		}
-		opts = append(opts, chromedp.UserDataDir(profileDir))
+	} else {
+		if !noCookies && cookiesPath != "" {
+			profileDir := cookiesPath
+			if fi, err := os.Stat(cookiesPath); err == nil && !fi.IsDir() {
+				profileDir = cookiesPath + "_profile"
+			} else if err != nil && os.IsNotExist(err) {
+				profileDir = cookiesPath + "_profile"
+			}
+			opts = append(opts, chromedp.UserDataDir(profileDir))
+		}
 	}
 
 	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
