@@ -627,16 +627,19 @@ func main() {
 		}
 	})
 
-	// Start browser
-	go func() {
-		err := chromedp.Run(ctx,
-			network.Enable(),
-			chromedp.Navigate(targetURL),
-		)
-		if err != nil {
-			// Context might be closed, that's fine
+	// Start browser and navigate to target URL
+	runErr := chromedp.Run(ctx,
+		network.Enable(),
+		chromedp.Navigate(targetURL),
+	)
+	if runErr != nil {
+		mu.Lock()
+		isSuccess := success
+		mu.Unlock()
+		if !isSuccess {
+			log.Fatalf("Error starting browser: %v\n\nIf you are running in a headless or terminal-only environment (e.g. SSH, Docker), make sure you have Google Chrome or Chromium installed, and run with the --headless flag.", runErr)
 		}
-	}()
+	}
 
 	select {
 	case <-doneChan:
