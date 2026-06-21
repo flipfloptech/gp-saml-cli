@@ -1157,7 +1157,21 @@ func main() {
 			cmd = exec.Command("openconnect", openconnectArgs...)
 		}
 
-		cmd.Stdin = strings.NewReader(cookieVal)
+		tmpFile, err := os.CreateTemp("", "gp-saml-cookie-*")
+		if err != nil {
+			log.Fatalf("Error creating temporary file for cookie: %v", err)
+		}
+		defer os.Remove(tmpFile.Name())
+		defer tmpFile.Close()
+
+		if _, err := tmpFile.WriteString(cookieVal); err != nil {
+			log.Fatalf("Error writing cookie to temporary file: %v", err)
+		}
+		if _, err := tmpFile.Seek(0, 0); err != nil {
+			log.Fatalf("Error seeking temporary file: %v", err)
+		}
+
+		cmd.Stdin = tmpFile
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
