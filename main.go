@@ -187,6 +187,7 @@ func printHelp() {
 		"  --user-agent UA       Use the provided string as the HTTP User-Agent header",
 		"  --no-proxy            Disable system proxy settings",
 		"  --remote-debugging-port PORT Port for browser remote debugging (default: 9222)",
+		"  --debug [FILE]        Enable debug logging to file (default: gp-saml-gui.log)",
 	}
 	for _, line := range helpLines {
 		fmt.Println(line)
@@ -211,6 +212,8 @@ func main() {
 		noProxy             bool
 		remoteDebugPort     = 9222
 		openconnectExtra    []string
+		debugMode           bool
+		debugFile           string
 	)
 
 	args := os.Args[1:]
@@ -347,6 +350,18 @@ func main() {
 					log.Fatalf("Invalid port value: %s", portStr)
 				}
 				remoteDebugPort = p
+			case "--debug":
+				debugMode = true
+				if hasValue {
+					debugFile = value
+				} else {
+					if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+						i++
+						debugFile = args[i]
+					} else {
+						debugFile = "gp-saml-gui.log"
+					}
+				}
 			default:
 				log.Fatalf("Unknown flag: %s", arg)
 			}
@@ -361,6 +376,23 @@ func main() {
 
 	if server == "" {
 		log.Fatal("Error: server argument is required")
+	}
+
+	if debugMode {
+		logFile, err := os.OpenFile(debugFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+		if err != nil {
+			log.Fatalf("Error opening debug log file %s: %v", debugFile, err)
+		}
+		oldStderr := os.Stderr
+		r, w, err := os.Pipe()
+		if err != nil {
+			log.Fatalf("Error creating pipe for stderr redirection: %v", err)
+		}
+		os.Stderr = w
+		log.SetOutput(w)
+		go func() {
+			io.Copy(io.MultiWriter(oldStderr, logFile), r)
+		}()
 	}
 
 	// Setup Client OS
