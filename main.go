@@ -87,8 +87,6 @@ func expandHome(path string) string {
 	return path
 }
 
-
-
 func findBrowser() (string, error) {
 	var pathNames []string
 	switch runtime.GOOS {
@@ -155,8 +153,6 @@ func findBrowser() (string, error) {
 
 	return "", fmt.Errorf("could not find a supported browser (Google Chrome, Chromium, Edge, or Brave)")
 }
-
-
 
 func printHelp() {
 	helpLines := []string{
@@ -244,15 +240,6 @@ func main() {
 				os.Exit(0)
 			case "--no-verify":
 				noVerify = true
-			case "-C", "--cookies":
-				if !hasValue {
-					i++
-					if i >= len(args) {
-						log.Fatal("Option -C/--cookies requires an argument")
-					}
-				}
-			case "-K", "--no-cookies", "-x", "--external", "--headless", "--use-system-profile", "--no-system-profile", "-d", "--remote-debug":
-				// Ignored; remote debugging is now the only mode
 			case "-i", "--ignore-redirects":
 				ignoreRedirects = true
 			case "-g", "--gateway":
@@ -530,8 +517,6 @@ func main() {
 		}
 	}
 
-
-
 	// Prepare target URL
 	var targetURL string
 	if samlMethod == "POST" {
@@ -557,8 +542,6 @@ func main() {
 	} else {
 		targetURL = redirectURI
 	}
-
-
 
 	var (
 		samlUsername                 string
@@ -1090,8 +1073,6 @@ func main() {
 
 	openconnectCommand := fmt.Sprintf("    echo %s |\n        sudo openconnect %s",
 		shellQuote(cookieVal), strings.Join(mapSlice(openconnectArgs, shellQuote), " "))
-
-
 
 	// Output the generated openconnect command to stdout
 	fmt.Println(strings.TrimSpace(openconnectCommand))

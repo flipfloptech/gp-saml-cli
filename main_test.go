@@ -39,8 +39,8 @@ func TestParseSAMLTagsFromComment(t *testing.T) {
 				<prelogin-cookie>cookie123</prelogin-cookie>
 			`,
 			expected: map[string]string{
-				"saml-username":    "john@example.com",
-				"prelogin-cookie":  "cookie123",
+				"saml-username":   "john@example.com",
+				"prelogin-cookie": "cookie123",
 			},
 		},
 		{
@@ -159,4 +159,3 @@ func TestBuildOpenconnectArgs(t *testing.T) {
 		})
 	}
 }
-
