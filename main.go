@@ -834,7 +834,16 @@ func main() {
 	ctx, cancelCtx = chromedp.NewContext(ac)
 
 	setupListener(ctx)
-	// Start background cookie polling
+	runErr := chromedp.Run(ctx,
+		network.Enable(),
+		chromedp.Navigate(targetURL),
+	)
+
+	if runErr != nil && !success {
+		log.Fatalf("Error running remote browser: %v", runErr)
+	}
+
+	// Start background cookie polling ONLY after the browser context is initialized by the main thread
 	go func() {
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
@@ -845,6 +854,9 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if ctx.Err() != nil {
+					return
+				}
 				var cookies []*network.Cookie
 				err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
 					var err error
@@ -885,15 +897,6 @@ func main() {
 			}
 		}
 	}()
-
-	runErr := chromedp.Run(ctx,
-		network.Enable(),
-		chromedp.Navigate(targetURL),
-	)
-
-	if runErr != nil && !success {
-		log.Fatalf("Error running remote browser: %v", runErr)
-	}
 
 	select {
 	case <-doneChan:
