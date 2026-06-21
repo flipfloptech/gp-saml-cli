@@ -320,11 +320,12 @@ func main() {
 				if hasValue {
 					authGroup = value
 				} else {
-					i++
-					if i >= len(args) {
+					if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+						i++
+						authGroup = args[i]
+					} else {
 						log.Fatal("Option -a/--authgroup requires an argument")
 					}
-					authGroup = args[i]
 				}
 			case "--user-agent", "--useragent":
 				if hasValue {
@@ -1083,21 +1084,25 @@ func main() {
 	}
 
 	var cookieName, cookieVal string
+	var finalInterface string
 
 	if preloginCookie != "" {
 		cookieName = "prelogin-cookie"
 		cookieVal = preloginCookie
+		finalInterface = "gateway"
 	} else if portalUserauthcookie != "" {
 		cookieName = "portal-userauthcookie"
 		cookieVal = portalUserauthcookie
+		finalInterface = "portal"
 	} else if portalPrelogonuserauthcookie != "" {
 		cookieName = "portal-prelogonuserauthcookie"
 		cookieVal = portalPrelogonuserauthcookie
+		finalInterface = "portal"
 	} else {
 		log.Fatal("Didn't get an expected cookie. Something went wrong.")
 	}
 
-	urlpath := interfaceName + ":" + cookieName
+	urlpath := finalInterface + ":" + cookieName
 	openconnectArgs := buildOpenconnectArgs(samlUsername, ocos, urlpath, allowInsecureCrypto, userAgent, certFile, keyFile, noProxy, authGroup, openconnectExtra, finalServer)
 
 	openconnectCommand := fmt.Sprintf("    echo %s |\n        sudo openconnect %s",
