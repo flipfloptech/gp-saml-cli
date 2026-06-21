@@ -657,33 +657,35 @@ func main() {
 		chromedp.Flag("use-mock-keychain", true),
 	}
 
-	opts := append(customOpts,
-		chromedp.ExecPath(browserPath),
-		chromedp.UserAgent(userAgent),
-	)
+	initBrowser := func(useSystem bool) (context.Context, context.Context, context.CancelFunc, context.CancelFunc, error) {
+		var currentOpts []chromedp.ExecAllocatorOption
+		currentOpts = append(currentOpts, customOpts...)
+		currentOpts = append(currentOpts, chromedp.ExecPath(browserPath))
+		currentOpts = append(currentOpts, chromedp.UserAgent(userAgent))
 
-	if noVerify {
-		opts = append(opts, chromedp.Flag("ignore-certificate-errors", true))
-	}
-
-	if noProxy {
-		opts = append(opts, chromedp.Flag("no-proxy-server", true))
-	}
-
-	if headless {
-		opts = append(opts, chromedp.Flag("headless", true))
-	} else {
-		opts = append(opts, chromedp.Flag("headless", false))
-	}
-
-	if useSystemProfile {
-		systemDir := getDefaultUserDataDir(browserPath)
-		if systemDir != "" {
-			fmt.Fprintf(os.Stderr, "WARNING: Using the system browser profile: %s\n", systemDir)
-			fmt.Fprintln(os.Stderr, "Please ensure all other instances of this browser are closed before starting, otherwise it may fail to automate.")
-			opts = append(opts, chromedp.UserDataDir(systemDir))
+		if noVerify {
+			currentOpts = append(currentOpts, chromedp.Flag("ignore-certificate-errors", true))
+		}
+		if noProxy {
+			currentOpts = append(currentOpts, chromedp.Flag("no-proxy-server", true))
+		}
+		if headless {
+			currentOpts = append(currentOpts, chromedp.Flag("headless", true))
 		} else {
-			fmt.Fprintln(os.Stderr, "WARNING: Could not locate system browser profile. Falling back to persistent profile.")
+			currentOpts = append(currentOpts, chromedp.Flag("headless", false))
+		}
+
+		if useSystem {
+			systemDir := getDefaultUserDataDir(browserPath)
+			if systemDir != "" {
+				currentOpts = append(currentOpts, chromedp.UserDataDir(systemDir))
+			} else {
+				return nil, nil, nil, nil, fmt.Errorf("could not locate system profile")
+			}
+		} else {
+			if verbose > 0 {
+				fmt.Fprintln(os.Stderr, "WARNING: Not using the system browser profile. Extensions (like password managers) and system cookies will not be available.")
+			}
 			if !noCookies && cookiesPath != "" {
 				profileDir := cookiesPath
 				if fi, err := os.Stat(cookiesPath); err == nil && !fi.IsDir() {
@@ -691,26 +693,14 @@ func main() {
 				} else if err != nil && os.IsNotExist(err) {
 					profileDir = cookiesPath + "_profile"
 				}
-				opts = append(opts, chromedp.UserDataDir(profileDir))
+				currentOpts = append(currentOpts, chromedp.UserDataDir(profileDir))
 			}
 		}
-	} else {
-		if !noCookies && cookiesPath != "" {
-			profileDir := cookiesPath
-			if fi, err := os.Stat(cookiesPath); err == nil && !fi.IsDir() {
-				profileDir = cookiesPath + "_profile"
-			} else if err != nil && os.IsNotExist(err) {
-				profileDir = cookiesPath + "_profile"
-			}
-			opts = append(opts, chromedp.UserDataDir(profileDir))
-		}
+
+		ac, cAlloc := chromedp.NewExecAllocator(context.Background(), currentOpts...)
+		c, cCtx := chromedp.NewContext(ac)
+		return ac, c, cAlloc, cCtx, nil
 	}
-
-	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
-	defer cancelAlloc()
-
-	ctx, cancelCtx := chromedp.NewContext(allocCtx)
-	defer cancelCtx()
 
 	var (
 		samlUsername                 string
@@ -730,108 +720,155 @@ func main() {
 		})
 	}
 
-	chromedp.ListenTarget(ctx, func(ev interface{}) {
-		switch ev := ev.(type) {
-		case *network.EventResponseReceived:
-			mu.Lock()
-			defer mu.Unlock()
+	setupListener := func(c context.Context) {
+		chromedp.ListenTarget(c, func(ev interface{}) {
+			switch ev := ev.(type) {
+			case *network.EventResponseReceived:
+				mu.Lock()
+				defer mu.Unlock()
 
-			u, err := url.Parse(ev.Response.URL)
-			if err == nil && u.Host != "" {
-				redirectedServer = u.Host
-			}
-
-			// Sniff headers
-			for k, vVal := range ev.Response.Headers {
-				kLower := strings.ToLower(k)
-				v, ok := vVal.(string)
-				if !ok {
-					continue
+				u, err := url.Parse(ev.Response.URL)
+				if err == nil && u.Host != "" {
+					redirectedServer = u.Host
 				}
 
-				if kLower == "saml-username" {
-					samlUsername = v
-				} else if kLower == "prelogin-cookie" {
-					preloginCookie = v
-				} else if kLower == "portal-userauthcookie" {
-					portalUserauthcookie = v
-				} else if kLower == "portal-prelogonuserauthcookie" {
-					portalPrelogonuserauthcookie = v
-				}
-			}
-
-			if verbose > 1 {
-				fmt.Fprintf(os.Stderr, "[PAGE] Finished loading page %s\n", ev.Response.URL)
-			}
-
-			if samlUsername != "" && (preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != "") {
-				success = true
-				closeOnce()
-				return
-			}
-
-			// Sniff body (if it is HTML)
-			contentType, _ := ev.Response.Headers["Content-Type"].(string)
-			if contentType == "" {
-				contentType, _ = ev.Response.Headers["content-type"].(string)
-			}
-
-			if strings.HasPrefix(strings.ToLower(contentType), "text/html") {
-				reqID := ev.RequestID
-				go func() {
-					var bodyBytes []byte
-					err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-						var err error
-						bodyBytes, err = network.GetResponseBody(reqID).Do(ctx)
-						return err
-					}))
-					if err != nil {
-						return
+				// Sniff headers
+				for k, vVal := range ev.Response.Headers {
+					kLower := strings.ToLower(k)
+					v, ok := vVal.(string)
+					if !ok {
+						continue
 					}
 
-					mu.Lock()
-					defer mu.Unlock()
+					if kLower == "saml-username" {
+						samlUsername = v
+					} else if kLower == "prelogin-cookie" {
+						preloginCookie = v
+					} else if kLower == "portal-userauthcookie" {
+						portalUserauthcookie = v
+					} else if kLower == "portal-prelogonuserauthcookie" {
+						portalPrelogonuserauthcookie = v
+					}
+				}
 
-					comments := findHTMLComments(string(bodyBytes))
-					foundAny := false
-					for _, comment := range comments {
-						tags := parseSAMLTagsFromComment(comment)
-						for k, v := range tags {
-							if k == "saml-username" {
-								samlUsername = v
-								foundAny = true
-							} else if k == "prelogin-cookie" {
-								preloginCookie = v
-								foundAny = true
-							} else if k == "portal-userauthcookie" {
-								portalUserauthcookie = v
-								foundAny = true
-							} else if k == "portal-prelogonuserauthcookie" {
-								portalPrelogonuserauthcookie = v
-								foundAny = true
+				if verbose > 1 {
+					fmt.Fprintf(os.Stderr, "[PAGE] Finished loading page %s\n", ev.Response.URL)
+				}
+
+				if samlUsername != "" && (preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != "") {
+					success = true
+					closeOnce()
+					return
+				}
+
+				// Sniff body (if it is HTML)
+				contentType, _ := ev.Response.Headers["Content-Type"].(string)
+				if contentType == "" {
+					contentType, _ = ev.Response.Headers["content-type"].(string)
+				}
+
+				if strings.HasPrefix(strings.ToLower(contentType), "text/html") {
+					reqID := ev.RequestID
+					go func() {
+						var bodyBytes []byte
+						err := chromedp.Run(c, chromedp.ActionFunc(func(ctx context.Context) error {
+							var err error
+							bodyBytes, err = network.GetResponseBody(reqID).Do(ctx)
+							return err
+						}))
+						if err != nil {
+							return
+						}
+
+						mu.Lock()
+						defer mu.Unlock()
+
+						comments := findHTMLComments(string(bodyBytes))
+						foundAny := false
+						for _, comment := range comments {
+							tags := parseSAMLTagsFromComment(comment)
+							for k, v := range tags {
+								if k == "saml-username" {
+									samlUsername = v
+									foundAny = true
+								} else if k == "prelogin-cookie" {
+									preloginCookie = v
+									foundAny = true
+								} else if k == "portal-userauthcookie" {
+									portalUserauthcookie = v
+									foundAny = true
+								} else if k == "portal-prelogonuserauthcookie" {
+									portalPrelogonuserauthcookie = v
+									foundAny = true
+								}
 							}
 						}
-					}
 
-					if foundAny && samlUsername != "" && (preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != "") {
-						success = true
-						closeOnce()
-					}
-				}()
+						if foundAny && samlUsername != "" && (preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != "") {
+							success = true
+							closeOnce()
+						}
+					}()
+				}
 			}
-		}
-	})
+		})
+	}
 
-	// Start browser and navigate to target URL
-	runErr := chromedp.Run(ctx,
-		network.Enable(),
-		chromedp.Navigate(targetURL),
-	)
-	if runErr != nil {
-		mu.Lock()
-		isSuccess := success
-		mu.Unlock()
-		if !isSuccess {
+	var ctx context.Context
+	var cancelAlloc context.CancelFunc
+	var cancelCtx context.CancelFunc
+
+	defer func() {
+		if cancelCtx != nil {
+			cancelCtx()
+		}
+		if cancelAlloc != nil {
+			cancelAlloc()
+		}
+	}()
+
+	usingSystem := useSystemProfile
+	ac, c, cAlloc, cCtx, initErr := initBrowser(usingSystem)
+
+	var runErr error
+	if initErr == nil {
+		_, ctx, cancelAlloc, cancelCtx = ac, c, cAlloc, cCtx
+		setupListener(ctx)
+		runErr = chromedp.Run(ctx,
+			network.Enable(),
+			chromedp.Navigate(targetURL),
+		)
+	}
+
+	if initErr != nil || runErr != nil {
+		if usingSystem {
+			fmt.Fprintln(os.Stderr, "WARNING: Failed to start browser with system profile (likely because the browser is already running).")
+			fmt.Fprintln(os.Stderr, "Falling back to the custom persistent profile...")
+			if cancelCtx != nil {
+				cancelCtx()
+			}
+			if cancelAlloc != nil {
+				cancelAlloc()
+			}
+
+			usingSystem = false
+			ac, c, cAlloc, cCtx, initErr = initBrowser(false)
+			if initErr != nil {
+				log.Fatalf("Error initializing fallback browser: %v", initErr)
+			}
+			_, ctx, cancelAlloc, cancelCtx = ac, c, cAlloc, cCtx
+			setupListener(ctx)
+			runErr = chromedp.Run(ctx,
+				network.Enable(),
+				chromedp.Navigate(targetURL),
+			)
+			if runErr != nil {
+				log.Fatalf("Error starting fallback browser: %v", runErr)
+			}
+		} else {
+			if initErr != nil {
+				log.Fatalf("Error initializing browser: %v", initErr)
+			}
 			log.Fatalf("Error starting browser: %v\n\nIf you are running in a headless or terminal-only environment (e.g. SSH, Docker), make sure you have Google Chrome or Chromium installed, and run with the --headless flag.", runErr)
 		}
 	}
