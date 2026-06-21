@@ -1083,20 +1083,16 @@ func main() {
 	}
 
 	var cookieName, cookieVal string
-	var finalInterface string
 
 	if preloginCookie != "" {
 		cookieName = "prelogin-cookie"
 		cookieVal = preloginCookie
-		finalInterface = "gateway"
 	} else if portalUserauthcookie != "" {
 		cookieName = "portal-userauthcookie"
 		cookieVal = portalUserauthcookie
-		finalInterface = "portal"
 	} else if portalPrelogonuserauthcookie != "" {
 		cookieName = "portal-prelogonuserauthcookie"
 		cookieVal = portalPrelogonuserauthcookie
-		finalInterface = "portal"
 	} else {
 		log.Fatal("Didn't get an expected cookie. Something went wrong.")
 	}
@@ -1107,21 +1103,7 @@ func main() {
 	openconnectCommand := fmt.Sprintf("    echo %s |\n        sudo openconnect %s",
 		shellQuote(cookieVal), strings.Join(mapSlice(openconnectArgs, shellQuote), " "))
 
-	if verbose > 0 {
-		if finalServer != server && !uriMode {
-			if ignoreRedirects {
-				fmt.Fprintf(os.Stderr, "IMPORTANT: During the SAML auth, you were redirected from %s to %s, however the redirection was ignored because you specified --ignore-redirects.\n\n", server, finalServer)
-			} else {
-				fmt.Fprintf(os.Stderr, "IMPORTANT: During the SAML auth, you were redirected from %s to %s. This probably means you should specify %s as the server for final connection.\n\n", server, finalServer, finalServer)
-			}
-		}
-		if finalInterface != interfaceName && !uriMode {
-			fmt.Fprintf(os.Stderr, "IMPORTANT: We started with SAML auth to the %s interface, but received a cookie that's often associated with the %s interface. You should probably try both.\n\n", interfaceName, finalInterface)
-		}
 
-		fmt.Fprintln(os.Stderr, "\nSAML response converted to OpenConnect command line invocation:")
-		fmt.Fprintln(os.Stderr, openconnectCommand)
-	}
 
 	// Output the generated openconnect command to stdout
 	fmt.Println(strings.TrimSpace(openconnectCommand))
