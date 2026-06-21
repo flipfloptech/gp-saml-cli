@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -709,7 +710,13 @@ func main() {
 		}
 	}
 
-	devtoolsWsURL := fmt.Sprintf("ws://127.0.0.1:%d", remoteDebugPort)
+	devtoolsWsURL, err := getBrowserWebSocketURL(remoteDebugPort)
+	if err != nil {
+		log.Fatalf("Error resolving WebSocket debugger URL: %v", err)
+	}
+	if verbose > 1 {
+		fmt.Fprintf(os.Stderr, "Connecting to browser WebSocket URL: %s\n", devtoolsWsURL)
+	}
 	var ac context.Context
 	ac, cancelAlloc = chromedp.NewRemoteAllocator(context.Background(), devtoolsWsURL)
 	ctx, cancelCtx = chromedp.NewContext(ac)
@@ -844,11 +851,87 @@ func mapSlice(slice []string, f func(string) string) []string {
 }
 
 func checkBrowserConnection(port int) bool {
-	client := &http.Client{Timeout: 1 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", port))
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 500*time.Millisecond)
 	if err != nil {
 		return false
 	}
-	defer resp.Body.Close()
-	return resp.StatusCode == 200
+	conn.Close()
+	return true
+}
+
+func getCandidateActivePortPaths() []string {
+	var paths []string
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil
+	}
+
+	switch runtime.GOOS {
+	case "windows":
+		localAppData := os.Getenv("LocalAppData")
+		if localAppData == "" {
+			localAppData = filepath.Join(home, "AppData", "Local")
+		}
+		paths = []string{
+			filepath.Join(localAppData, "Microsoft", "Edge", "User Data", "DevToolsActivePort"),
+			filepath.Join(localAppData, "Google", "Chrome", "User Data", "DevToolsActivePort"),
+			filepath.Join(localAppData, "BraveSoftware", "Brave-Browser", "User Data", "DevToolsActivePort"),
+			filepath.Join(localAppData, "Chromium", "User Data", "DevToolsActivePort"),
+		}
+	case "darwin":
+		paths = []string{
+			filepath.Join(home, "Library", "Application Support", "Microsoft Edge", "DevToolsActivePort"),
+			filepath.Join(home, "Library", "Application Support", "Google", "Chrome", "DevToolsActivePort"),
+			filepath.Join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser", "DevToolsActivePort"),
+			filepath.Join(home, "Library", "Application Support", "Chromium", "DevToolsActivePort"),
+		}
+	default: // Linux
+		configDir, err := os.UserConfigDir()
+		if err != nil {
+			configDir = filepath.Join(home, ".config")
+		}
+		paths = []string{
+			filepath.Join(configDir, "microsoft-edge", "DevToolsActivePort"),
+			filepath.Join(configDir, "google-chrome", "DevToolsActivePort"),
+			filepath.Join(configDir, "BraveSoftware", "Brave-Browser", "DevToolsActivePort"),
+			filepath.Join(configDir, "chromium", "DevToolsActivePort"),
+		}
+	}
+	return paths
+}
+
+func getBrowserWebSocketURL(port int) (string, error) {
+	// Try standard endpoint first
+	client := &http.Client{Timeout: 1 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", port))
+	if err == nil && resp.StatusCode == 200 {
+		defer resp.Body.Close()
+		var data struct {
+			WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&data); err == nil && data.WebSocketDebuggerURL != "" {
+			return data.WebSocketDebuggerURL, nil
+		}
+	}
+
+	// Fallback: search for DevToolsActivePort files
+	candidates := getCandidateActivePortPaths()
+	for _, p := range candidates {
+		content, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(strings.ReplaceAll(string(content), "\r", ""), "\n")
+		if len(lines) >= 2 {
+			filePortStr := strings.TrimSpace(lines[0])
+			filePort, err := strconv.Atoi(filePortStr)
+			if err == nil && filePort == port {
+				path := strings.TrimSpace(lines[1])
+				return fmt.Sprintf("ws://127.0.0.1:%d%s", port, path), nil
+			}
+		}
+	}
+
+	// Default fallback
+	return fmt.Sprintf("ws://127.0.0.1:%d", port), nil
 }
