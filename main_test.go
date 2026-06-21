@@ -87,7 +87,6 @@ func TestBuildOpenconnectArgs(t *testing.T) {
 		certFile            string
 		keyFile             string
 		noProxy             bool
-		authGroup           string
 		openconnectExtra    []string
 		finalServer         string
 		expected            []string
@@ -102,7 +101,6 @@ func TestBuildOpenconnectArgs(t *testing.T) {
 			certFile:            "",
 			keyFile:             "",
 			noProxy:             false,
-			authGroup:           "",
 			openconnectExtra:    nil,
 			finalServer:         "vpn.example.com",
 			expected: []string{
@@ -115,7 +113,7 @@ func TestBuildOpenconnectArgs(t *testing.T) {
 			},
 		},
 		{
-			name:                "with authgroup and useragent",
+			name:                "with useragent and extra flags",
 			samlUsername:        "user1",
 			ocos:                "win",
 			urlpath:             "gateway:prelogin-cookie",
@@ -124,7 +122,6 @@ func TestBuildOpenconnectArgs(t *testing.T) {
 			certFile:            "",
 			keyFile:             "",
 			noProxy:             true,
-			authGroup:           "PDXC Split Tunnel",
 			openconnectExtra:    []string{"--juniper"},
 			finalServer:         "vpn.example.com",
 			expected: []string{
@@ -136,8 +133,6 @@ func TestBuildOpenconnectArgs(t *testing.T) {
 				"--os=win",
 				"--usergroup=gateway:prelogin-cookie",
 				"--passwd-on-stdin",
-				"--authgroup",
-				"PDXC Split Tunnel",
 				"--juniper",
 				"vpn.example.com",
 			},
@@ -155,7 +150,6 @@ func TestBuildOpenconnectArgs(t *testing.T) {
 				test.certFile,
 				test.keyFile,
 				test.noProxy,
-				test.authGroup,
 				test.openconnectExtra,
 				test.finalServer,
 			)
