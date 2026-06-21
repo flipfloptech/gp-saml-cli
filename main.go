@@ -210,7 +210,7 @@ func main() {
 		clientOS            string
 		fields              = make(map[string]string)
 		allowInsecureCrypto bool
-		userAgent           = "PAN GlobalProtect"
+		userAgent           = "PAN GlobalProtect/6.1.4-711 (Microsoft Windows 11 Pro , 64-bit) Mozilla/5.0 (Windows NT 6.2; Win64; x64; Trident/7.0; rv:11.0) like Gecko"
 		noProxy             bool
 		remoteDebugPort     = 9222
 		openconnectExtra    []string
