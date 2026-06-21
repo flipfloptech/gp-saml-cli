@@ -161,7 +161,7 @@ func findBrowser() (string, error) {
 func printHelp() {
 	helpLines := []string{
 		"usage: gp-saml-gui [-h] [--no-verify] [-p | -g] [-a GROUP] [-c CERT] [--key KEY]",
-		"                   [-v] [-q] [-P | -S | -E] [-u] [--clientos {Windows,Linux,Mac}]",
+		"                   [-v] [-q] [-u] [--clientos {Windows,Linux,Mac}]",
 		"                   [-f EXTRA] [--remote-debugging-port PORT] server",
 		"                   [openconnect_extra [openconnect_extra ...]]",
 		"",
@@ -180,9 +180,6 @@ func printHelp() {
 		"  -k, --key KEY         PEM file containing client private key",
 		"  -v, --verbose         Increase verbosity of explanatory output (can be specified multiple times)",
 		"  -q, --quiet           Reduce verbosity to a minimum",
-		"  -P, --pkexec-openconnect Use PolicyKit to exec openconnect",
-		"  -S, --sudo-openconnect Use sudo to exec openconnect",
-		"  -E, --exec-openconnect Execute openconnect directly",
 		"  -u, --uri             Treat server as the complete URI of the SAML entry point",
 		"  --clientos OS         clientos value to send (default: matched to platform)",
 		"  -f, --field EXTRA     Extra form field(s) to pass to include in the login query string (e.g. -f name=value)",
@@ -206,7 +203,6 @@ func main() {
 		certFile            string
 		keyFile             string
 		verbose             int
-		execMode            string // "exec", "sudo", "pkexec"
 		uriMode             bool
 		clientOS            string
 		fields              = make(map[string]string)
@@ -289,12 +285,6 @@ func main() {
 				verbose++
 			case "-q", "--quiet":
 				verbose = 0
-			case "-P", "--pkexec-openconnect":
-				execMode = "pkexec"
-			case "-S", "--sudo-openconnect":
-				execMode = "sudo"
-			case "-E", "--exec-openconnect":
-				execMode = "exec"
 			case "-u", "--uri":
 				uriMode = true
 			case "--clientos":
@@ -1133,42 +1123,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, openconnectCommand)
 	}
 
-	if execMode != "" {
-		fmt.Fprintf(os.Stderr, "Launching OpenConnect with %s, equivalent to:\n%s\n", execMode, openconnectCommand)
-
-		var cmd *exec.Cmd
-		if execMode == "pkexec" {
-			cmd = exec.Command("pkexec", append([]string{"--user", "root", "openconnect"}, openconnectArgs...)...)
-		} else if execMode == "sudo" {
-			cmd = exec.Command("sudo", append([]string{"openconnect"}, openconnectArgs...)...)
-		} else {
-			cmd = exec.Command("openconnect", openconnectArgs...)
-		}
-
-		tmpFile, err := createTempBlockingFile("", "gp-saml-cookie-*")
-		if err != nil {
-			log.Fatalf("Error creating temporary file for cookie: %v", err)
-		}
-		defer os.Remove(tmpFile.Name())
-		defer tmpFile.Close()
-
-		if _, err := tmpFile.WriteString(cookieVal); err != nil {
-			log.Fatalf("Error writing cookie to temporary file: %v", err)
-		}
-		if _, err := tmpFile.Seek(0, 0); err != nil {
-			log.Fatalf("Error seeking temporary file: %v", err)
-		}
-
-		cmd.Stdin = tmpFile
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			log.Fatalf("Error running openconnect: %v", err)
-		}
-	} else {
-		// Output the generated openconnect command to stdout
-		fmt.Println(strings.TrimSpace(openconnectCommand))
-	}
+	// Output the generated openconnect command to stdout
+	fmt.Println(strings.TrimSpace(openconnectCommand))
 }
 
 func mapSlice(slice []string, f func(string) string) []string {
