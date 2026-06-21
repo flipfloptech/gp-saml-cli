@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/chromedp"
 )
 
@@ -547,6 +548,41 @@ func main() {
 	setupListener := func(c context.Context) {
 		chromedp.ListenTarget(c, func(ev interface{}) {
 			switch ev := ev.(type) {
+			case *network.EventRequestWillBeSent:
+				if ev.RedirectResponse != nil {
+					mu.Lock()
+					defer mu.Unlock()
+
+					u, err := url.Parse(ev.RedirectResponse.URL)
+					if err == nil && u.Host != "" {
+						redirectedServer = u.Host
+					}
+
+					for k, vVal := range ev.RedirectResponse.Headers {
+						kLower := strings.ToLower(k)
+						v := strings.TrimSpace(fmt.Sprintf("%v", vVal))
+
+						if kLower == "saml-username" {
+							samlUsername = v
+						} else if kLower == "prelogin-cookie" {
+							preloginCookie = v
+						} else if kLower == "portal-userauthcookie" {
+							portalUserauthcookie = v
+						} else if kLower == "portal-prelogonuserauthcookie" {
+							portalPrelogonuserauthcookie = v
+						}
+					}
+
+					if verbose > 1 {
+						fmt.Fprintf(os.Stderr, "[REDIRECT] Received redirect response from %s\n", ev.RedirectResponse.URL)
+					}
+
+					if samlUsername != "" && (preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != "") {
+						success = true
+						closeOnce()
+					}
+				}
+
 			case *network.EventResponseReceived:
 				mu.Lock()
 				defer mu.Unlock()
@@ -559,10 +595,7 @@ func main() {
 				// Sniff headers
 				for k, vVal := range ev.Response.Headers {
 					kLower := strings.ToLower(k)
-					v, ok := vVal.(string)
-					if !ok {
-						continue
-					}
+					v := strings.TrimSpace(fmt.Sprintf("%v", vVal))
 
 					if kLower == "saml-username" {
 						samlUsername = v
@@ -584,6 +617,38 @@ func main() {
 					closeOnce()
 					return
 				}
+
+				// Trigger an async check of all cookies in the browser jar
+				go func() {
+					var cookies []*network.Cookie
+					err := chromedp.Run(c, chromedp.ActionFunc(func(ctx context.Context) error {
+						var err error
+						cookies, err = storage.GetCookies().Do(ctx)
+						return err
+					}))
+					if err == nil {
+						mu.Lock()
+						defer mu.Unlock()
+						for _, cookie := range cookies {
+							nameLower := strings.ToLower(cookie.Name)
+							if nameLower == "prelogin-cookie" {
+								preloginCookie = cookie.Value
+							} else if nameLower == "portal-userauthcookie" {
+								portalUserauthcookie = cookie.Value
+							} else if nameLower == "portal-prelogonuserauthcookie" {
+								portalPrelogonuserauthcookie = cookie.Value
+							} else if nameLower == "saml-username" {
+								samlUsername = cookie.Value
+							} else if samlUsername == "" && (strings.Contains(nameLower, "username") || nameLower == "user" || nameLower == "login" || nameLower == "email") {
+								samlUsername = cookie.Value
+							}
+						}
+						if samlUsername != "" && (preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != "") {
+							success = true
+							closeOnce()
+						}
+					}
+				}()
 
 				// Sniff body (if it is HTML)
 				contentType, _ := ev.Response.Headers["Content-Type"].(string)
