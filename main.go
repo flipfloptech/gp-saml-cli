@@ -160,7 +160,7 @@ func findBrowser() (string, error) {
 
 func printHelp() {
 	helpLines := []string{
-		"usage: gp-saml-gui [-h] [--no-verify] [-p | -g] [-c CERT] [--key KEY]",
+		"usage: gp-saml-gui [-h] [--no-verify] [-p | -g] [-a GROUP] [-c CERT] [--key KEY]",
 		"                   [-v] [-q] [-P | -S | -E] [-u] [--clientos {Windows,Linux,Mac}]",
 		"                   [-f EXTRA] [--remote-debugging-port PORT] server",
 		"                   [openconnect_extra [openconnect_extra ...]]",
@@ -175,6 +175,7 @@ func printHelp() {
 		"  -i, --ignore-redirects Use specified gateway hostname as server, ignoring redirects",
 		"  -g, --gateway         SAML auth to gateway",
 		"  -p, --portal          SAML auth to portal (default)",
+		"  -a, --authgroup GROUP Specify the auth group name to be included in openconnect command",
 		"  -c, --cert CERT       PEM file containing client certificate (and optionally private key)",
 		"  -k, --key KEY         PEM file containing client private key",
 		"  -v, --verbose         Increase verbosity of explanatory output (can be specified multiple times)",
@@ -210,6 +211,7 @@ func main() {
 		clientOS            string
 		fields              = make(map[string]string)
 		allowInsecureCrypto bool
+		authGroup           string
 		userAgent           = "PAN GlobalProtect/6.1.4-711 (Microsoft Windows 11 Pro , 64-bit) Mozilla/5.0 (Windows NT 6.2; Win64; x64; Trident/7.0; rv:11.0) like Gecko"
 		noProxy             bool
 		remoteDebugPort     = 9222
@@ -324,6 +326,16 @@ func main() {
 				}
 			case "--allow-insecure-crypto":
 				allowInsecureCrypto = true
+			case "-a", "--authgroup":
+				if hasValue {
+					authGroup = value
+				} else {
+					i++
+					if i >= len(args) {
+						log.Fatal("Option -a/--authgroup requires an argument")
+					}
+					authGroup = args[i]
+				}
 			case "--user-agent", "--useragent":
 				if hasValue {
 					userAgent = value
@@ -1100,31 +1112,7 @@ func main() {
 	}
 
 	urlpath := interfaceName + ":" + cookieName
-	openconnectArgs := []string{
-		"--protocol=gp",
-		"--user=" + samlUsername,
-		"--os=" + ocos,
-		"--usergroup=" + urlpath,
-		"--passwd-on-stdin",
-		finalServer,
-	}
-
-	if allowInsecureCrypto {
-		openconnectArgs = append([]string{"--allow-insecure-crypto"}, openconnectArgs...)
-	}
-	if userAgent != "" {
-		openconnectArgs = append([]string{"--useragent=" + userAgent}, openconnectArgs...)
-	}
-	if certFile != "" {
-		if keyFile != "" {
-			openconnectArgs = append([]string{"--sslkey=" + keyFile}, openconnectArgs...)
-		}
-		openconnectArgs = append([]string{"--certificate=" + certFile}, openconnectArgs...)
-	}
-	if noProxy {
-		openconnectArgs = append([]string{"--no-proxy"}, openconnectArgs...)
-	}
-	openconnectArgs = append(openconnectArgs, openconnectExtra...)
+	openconnectArgs := buildOpenconnectArgs(samlUsername, ocos, urlpath, allowInsecureCrypto, userAgent, certFile, keyFile, noProxy, authGroup, openconnectExtra, finalServer)
 
 	openconnectCommand := fmt.Sprintf("    echo %s |\n        sudo openconnect %s",
 		shellQuote(cookieVal), strings.Join(mapSlice(openconnectArgs, shellQuote), " "))
@@ -1192,6 +1180,40 @@ func mapSlice(slice []string, f func(string) string) []string {
 		res[i] = f(v)
 	}
 	return res
+}
+
+func buildOpenconnectArgs(samlUsername, ocos, urlpath string, allowInsecureCrypto bool, userAgent string, certFile, keyFile string, noProxy bool, authGroup string, openconnectExtra []string, finalServer string) []string {
+	openconnectArgs := []string{
+		"--protocol=gp",
+		"--user=" + samlUsername,
+		"--os=" + ocos,
+		"--usergroup=" + urlpath,
+		"--passwd-on-stdin",
+	}
+
+	if allowInsecureCrypto {
+		openconnectArgs = append([]string{"--allow-insecure-crypto"}, openconnectArgs...)
+	}
+	if userAgent != "" {
+		openconnectArgs = append([]string{"--useragent=" + userAgent}, openconnectArgs...)
+	}
+	if certFile != "" {
+		if keyFile != "" {
+			openconnectArgs = append([]string{"--sslkey=" + keyFile}, openconnectArgs...)
+		}
+		openconnectArgs = append([]string{"--certificate=" + certFile}, openconnectArgs...)
+	}
+	if noProxy {
+		openconnectArgs = append([]string{"--no-proxy"}, openconnectArgs...)
+	}
+
+	if authGroup != "" {
+		openconnectArgs = append(openconnectArgs, "--authgroup="+authGroup)
+	}
+	openconnectArgs = append(openconnectArgs, openconnectExtra...)
+	openconnectArgs = append(openconnectArgs, finalServer)
+
+	return openconnectArgs
 }
 
 func checkBrowserConnection(port int) bool {

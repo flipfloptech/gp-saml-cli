@@ -75,3 +75,93 @@ func TestShellQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildOpenconnectArgs(t *testing.T) {
+	tests := []struct {
+		name                string
+		samlUsername        string
+		ocos                string
+		urlpath             string
+		allowInsecureCrypto bool
+		userAgent           string
+		certFile            string
+		keyFile             string
+		noProxy             bool
+		authGroup           string
+		openconnectExtra    []string
+		finalServer         string
+		expected            []string
+	}{
+		{
+			name:                "basic",
+			samlUsername:        "user1",
+			ocos:                "win",
+			urlpath:             "gateway:prelogin-cookie",
+			allowInsecureCrypto: false,
+			userAgent:           "",
+			certFile:            "",
+			keyFile:             "",
+			noProxy:             false,
+			authGroup:           "",
+			openconnectExtra:    nil,
+			finalServer:         "vpn.example.com",
+			expected: []string{
+				"--protocol=gp",
+				"--user=user1",
+				"--os=win",
+				"--usergroup=gateway:prelogin-cookie",
+				"--passwd-on-stdin",
+				"vpn.example.com",
+			},
+		},
+		{
+			name:                "with authgroup and useragent",
+			samlUsername:        "user1",
+			ocos:                "win",
+			urlpath:             "gateway:prelogin-cookie",
+			allowInsecureCrypto: true,
+			userAgent:           "PAN UA",
+			certFile:            "",
+			keyFile:             "",
+			noProxy:             true,
+			authGroup:           "PDXC Split Tunnel",
+			openconnectExtra:    []string{"--juniper"},
+			finalServer:         "vpn.example.com",
+			expected: []string{
+				"--no-proxy",
+				"--useragent=PAN UA",
+				"--allow-insecure-crypto",
+				"--protocol=gp",
+				"--user=user1",
+				"--os=win",
+				"--usergroup=gateway:prelogin-cookie",
+				"--passwd-on-stdin",
+				"--authgroup=PDXC Split Tunnel",
+				"--juniper",
+				"vpn.example.com",
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result := buildOpenconnectArgs(
+				test.samlUsername,
+				test.ocos,
+				test.urlpath,
+				test.allowInsecureCrypto,
+				test.userAgent,
+				test.certFile,
+				test.keyFile,
+				test.noProxy,
+				test.authGroup,
+				test.openconnectExtra,
+				test.finalServer,
+			)
+			if !reflect.DeepEqual(result, test.expected) {
+				t.Errorf("buildOpenconnectArgs() = %v; expected %v", result, test.expected)
+			}
+		})
+	}
+}
+
