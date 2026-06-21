@@ -1166,11 +1166,8 @@ func main() {
 			log.Fatalf("Error running openconnect: %v", err)
 		}
 	} else {
-		// print standard env output
-		fmt.Printf("HOST=%s\n", shellQuote("https://"+finalServer+"/"+urlpath))
-		fmt.Printf("USER=%s\n", shellQuote(samlUsername))
-		fmt.Printf("COOKIE=%s\n", shellQuote(cookieVal))
-		fmt.Printf("OS=%s\n", shellQuote(ocos))
+		// Output the generated openconnect command to stdout
+		fmt.Println(strings.TrimSpace(openconnectCommand))
 	}
 }
 
