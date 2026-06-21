@@ -1157,7 +1157,7 @@ func main() {
 			cmd = exec.Command("openconnect", openconnectArgs...)
 		}
 
-		tmpFile, err := os.CreateTemp("", "gp-saml-cookie-*")
+		tmpFile, err := createTempBlockingFile("", "gp-saml-cookie-*")
 		if err != nil {
 			log.Fatalf("Error creating temporary file for cookie: %v", err)
 		}
