@@ -535,6 +535,7 @@ func main() {
 		redirectedServer             string
 		success                      bool
 		mu                           sync.Mutex
+		postAuthPageReached          bool
 	)
 
 	doneChan := make(chan struct{})
@@ -551,7 +552,6 @@ func main() {
 			case *network.EventRequestWillBeSent:
 				if ev.RedirectResponse != nil {
 					mu.Lock()
-					defer mu.Unlock()
 
 					u, err := url.Parse(ev.RedirectResponse.URL)
 					if err == nil && u.Host != "" {
@@ -573,6 +573,13 @@ func main() {
 						}
 					}
 
+					if strings.Contains(ev.RedirectResponse.URL, "getsoftwarepage.esp") || strings.Contains(ev.RedirectResponse.URL, "getconfig.esp") {
+						postAuthPageReached = true
+					}
+					if strings.Contains(ev.Request.URL, "getsoftwarepage.esp") || strings.Contains(ev.Request.URL, "getconfig.esp") {
+						postAuthPageReached = true
+					}
+
 					if verbose > 1 {
 						fmt.Fprintf(os.Stderr, "[REDIRECT] Received redirect response from %s\n", ev.RedirectResponse.URL)
 						for k, vVal := range ev.RedirectResponse.Headers {
@@ -581,16 +588,23 @@ func main() {
 					}
 
 					hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
-					isPostAuthPage := strings.Contains(ev.RedirectResponse.URL, "getsoftwarepage.esp") || strings.Contains(ev.RedirectResponse.URL, "getconfig.esp")
-					if hasCookie && (samlUsername != "" || isPostAuthPage) {
+					if hasCookie && (samlUsername != "" || postAuthPageReached) {
 						success = true
+						mu.Unlock()
 						closeOnce()
+					} else {
+						mu.Unlock()
 					}
+				} else {
+					mu.Lock()
+					if strings.Contains(ev.Request.URL, "getsoftwarepage.esp") || strings.Contains(ev.Request.URL, "getconfig.esp") {
+						postAuthPageReached = true
+					}
+					mu.Unlock()
 				}
 
 			case *network.EventResponseReceived:
 				mu.Lock()
-				defer mu.Unlock()
 
 				u, err := url.Parse(ev.Response.URL)
 				if err == nil && u.Host != "" {
@@ -613,6 +627,10 @@ func main() {
 					}
 				}
 
+				if strings.Contains(ev.Response.URL, "getsoftwarepage.esp") || strings.Contains(ev.Response.URL, "getconfig.esp") {
+					postAuthPageReached = true
+				}
+
 				if verbose > 1 {
 					fmt.Fprintf(os.Stderr, "[PAGE] Finished loading page %s\n", ev.Response.URL)
 					for k, vVal := range ev.Response.Headers {
@@ -621,13 +639,14 @@ func main() {
 				}
 
 				hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
-				isPostAuthPage := strings.Contains(ev.Response.URL, "getsoftwarepage.esp") || strings.Contains(ev.Response.URL, "getconfig.esp")
 
-				if hasCookie && (samlUsername != "" || isPostAuthPage) {
+				if hasCookie && (samlUsername != "" || postAuthPageReached) {
 					success = true
+					mu.Unlock()
 					closeOnce()
 					return
 				}
+				mu.Unlock()
 
 				// Trigger an async check of all cookies in the browser jar
 				go func() {
@@ -661,7 +680,7 @@ func main() {
 							}
 						}
 						hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
-						if hasCookie && (samlUsername != "" || isPostAuthPage) {
+						if hasCookie && (samlUsername != "" || postAuthPageReached) {
 							success = true
 							closeOnce()
 						}
@@ -712,7 +731,7 @@ func main() {
 						}
 
 						hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
-						if (foundAny || isPostAuthPage) && hasCookie && (samlUsername != "" || isPostAuthPage) {
+						if (foundAny || postAuthPageReached) && hasCookie && (samlUsername != "" || postAuthPageReached) {
 							success = true
 							closeOnce()
 						}
