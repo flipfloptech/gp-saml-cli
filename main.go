@@ -575,9 +575,14 @@ func main() {
 
 					if verbose > 1 {
 						fmt.Fprintf(os.Stderr, "[REDIRECT] Received redirect response from %s\n", ev.RedirectResponse.URL)
+						for k, vVal := range ev.RedirectResponse.Headers {
+							fmt.Fprintf(os.Stderr, "  Header %s: %v\n", k, vVal)
+						}
 					}
 
-					if samlUsername != "" && (preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != "") {
+					hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
+					isPostAuthPage := strings.Contains(ev.RedirectResponse.URL, "getsoftwarepage.esp") || strings.Contains(ev.RedirectResponse.URL, "getconfig.esp")
+					if hasCookie && (samlUsername != "" || isPostAuthPage) {
 						success = true
 						closeOnce()
 					}
@@ -610,9 +615,15 @@ func main() {
 
 				if verbose > 1 {
 					fmt.Fprintf(os.Stderr, "[PAGE] Finished loading page %s\n", ev.Response.URL)
+					for k, vVal := range ev.Response.Headers {
+						fmt.Fprintf(os.Stderr, "  Header %s: %v\n", k, vVal)
+					}
 				}
 
-				if samlUsername != "" && (preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != "") {
+				hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
+				isPostAuthPage := strings.Contains(ev.Response.URL, "getsoftwarepage.esp") || strings.Contains(ev.Response.URL, "getconfig.esp")
+
+				if hasCookie && (samlUsername != "" || isPostAuthPage) {
 					success = true
 					closeOnce()
 					return
@@ -629,8 +640,14 @@ func main() {
 					if err == nil {
 						mu.Lock()
 						defer mu.Unlock()
+						if verbose > 1 {
+							fmt.Fprintln(os.Stderr, "[COOKIES] Checked cookies:")
+						}
 						for _, cookie := range cookies {
 							nameLower := strings.ToLower(cookie.Name)
+							if verbose > 1 {
+								fmt.Fprintf(os.Stderr, "  Cookie %s = %s\n", cookie.Name, cookie.Value)
+							}
 							if nameLower == "prelogin-cookie" {
 								preloginCookie = cookie.Value
 							} else if nameLower == "portal-userauthcookie" {
@@ -643,7 +660,8 @@ func main() {
 								samlUsername = cookie.Value
 							}
 						}
-						if samlUsername != "" && (preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != "") {
+						hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
+						if hasCookie && (samlUsername != "" || isPostAuthPage) {
 							success = true
 							closeOnce()
 						}
@@ -693,7 +711,8 @@ func main() {
 							}
 						}
 
-						if foundAny && samlUsername != "" && (preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != "") {
+						hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
+						if (foundAny || isPostAuthPage) && hasCookie && (samlUsername != "" || isPostAuthPage) {
 							success = true
 							closeOnce()
 						}
@@ -808,6 +827,19 @@ func main() {
 
 	if !success {
 		log.Fatal("Login window closed without producing SAML cookies.")
+	}
+
+	if samlUsername == "" {
+		fmt.Fprintln(os.Stderr, "\nSAML username could not be automatically detected.")
+		for samlUsername == "" {
+			fmt.Fprint(os.Stderr, "Please enter your SAML username: ")
+			var input string
+			_, err := fmt.Scanln(&input)
+			if err != nil && err.Error() != "unexpected newline" {
+				log.Fatalf("Error reading username: %v", err)
+			}
+			samlUsername = strings.TrimSpace(input)
+		}
 	}
 
 	finalServer := server
