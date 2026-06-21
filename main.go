@@ -320,12 +320,11 @@ func main() {
 				if hasValue {
 					authGroup = value
 				} else {
-					if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-						i++
-						authGroup = args[i]
-					} else {
+					i++
+					if i >= len(args) {
 						log.Fatal("Option -a/--authgroup requires an argument")
 					}
+					authGroup = args[i]
 				}
 			case "--user-agent", "--useragent":
 				if hasValue {
@@ -1148,7 +1147,7 @@ func buildOpenconnectArgs(samlUsername, ocos, urlpath string, allowInsecureCrypt
 	}
 
 	if authGroup != "" {
-		openconnectArgs = append(openconnectArgs, "--authgroup="+authGroup)
+		openconnectArgs = append(openconnectArgs, "--authgroup", authGroup)
 	}
 	openconnectArgs = append(openconnectArgs, openconnectExtra...)
 	openconnectArgs = append(openconnectArgs, finalServer)
