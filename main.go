@@ -550,9 +550,51 @@ func main() {
 		chromedp.ListenTarget(c, func(ev interface{}) {
 			switch ev := ev.(type) {
 			case *network.EventRequestWillBeSent:
-				if ev.RedirectResponse != nil {
-					mu.Lock()
+				mu.Lock()
 
+				// Check for custom protocol scheme redirect
+				urlStr := ev.Request.URL
+				lowerURL := strings.ToLower(urlStr)
+				var base64Part string
+				if strings.HasPrefix(lowerURL, "globalprotectcallback://") {
+					base64Part = urlStr[len("globalprotectcallback://"):]
+				} else if strings.HasPrefix(lowerURL, "globalprotectcallback:") {
+					base64Part = urlStr[len("globalprotectcallback:"):]
+				}
+
+				if base64Part != "" {
+					decodedPart, err := url.QueryUnescape(base64Part)
+					if err == nil {
+						base64Part = decodedPart
+					}
+					base64Part = strings.TrimRight(base64Part, "/")
+					base64Part = strings.TrimSpace(base64Part)
+
+					htmlBytes, decodeErr := base64.StdEncoding.DecodeString(base64Part)
+					if decodeErr != nil {
+						htmlBytes, decodeErr = base64.URLEncoding.DecodeString(base64Part)
+					}
+
+					if decodeErr == nil {
+						comments := findHTMLComments(string(htmlBytes))
+						for _, comment := range comments {
+							tags := parseSAMLTagsFromComment(comment)
+							for k, v := range tags {
+								if k == "saml-username" {
+									samlUsername = v
+								} else if k == "prelogin-cookie" {
+									preloginCookie = v
+								} else if k == "portal-userauthcookie" {
+									portalUserauthcookie = v
+								} else if k == "portal-prelogonuserauthcookie" {
+									portalPrelogonuserauthcookie = v
+								}
+							}
+						}
+					}
+				}
+
+				if ev.RedirectResponse != nil {
 					u, err := url.Parse(ev.RedirectResponse.URL)
 					if err == nil && u.Host != "" {
 						redirectedServer = u.Host
@@ -596,11 +638,17 @@ func main() {
 						mu.Unlock()
 					}
 				} else {
-					mu.Lock()
 					if strings.Contains(ev.Request.URL, "getsoftwarepage.esp") || strings.Contains(ev.Request.URL, "getconfig.esp") {
 						postAuthPageReached = true
 					}
-					mu.Unlock()
+					hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
+					if hasCookie && (samlUsername != "" || postAuthPageReached) {
+						success = true
+						mu.Unlock()
+						closeOnce()
+					} else {
+						mu.Unlock()
+					}
 				}
 
 			case *network.EventResponseReceived:
@@ -647,45 +695,6 @@ func main() {
 					return
 				}
 				mu.Unlock()
-
-				// Trigger an async check of all cookies in the browser jar
-				go func() {
-					var cookies []*network.Cookie
-					err := chromedp.Run(c, chromedp.ActionFunc(func(ctx context.Context) error {
-						var err error
-						cookies, err = storage.GetCookies().Do(ctx)
-						return err
-					}))
-					if err == nil {
-						mu.Lock()
-						defer mu.Unlock()
-						if verbose > 1 {
-							fmt.Fprintln(os.Stderr, "[COOKIES] Checked cookies:")
-						}
-						for _, cookie := range cookies {
-							nameLower := strings.ToLower(cookie.Name)
-							if verbose > 1 {
-								fmt.Fprintf(os.Stderr, "  Cookie %s = %s\n", cookie.Name, cookie.Value)
-							}
-							if nameLower == "prelogin-cookie" {
-								preloginCookie = cookie.Value
-							} else if nameLower == "portal-userauthcookie" {
-								portalUserauthcookie = cookie.Value
-							} else if nameLower == "portal-prelogonuserauthcookie" {
-								portalPrelogonuserauthcookie = cookie.Value
-							} else if nameLower == "saml-username" {
-								samlUsername = cookie.Value
-							} else if samlUsername == "" && (strings.Contains(nameLower, "username") || nameLower == "user" || nameLower == "login" || nameLower == "email") {
-								samlUsername = cookie.Value
-							}
-						}
-						hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
-						if hasCookie && (samlUsername != "" || postAuthPageReached) {
-							success = true
-							closeOnce()
-						}
-					}
-				}()
 
 				// Sniff body (if it is HTML)
 				contentType, _ := ev.Response.Headers["Content-Type"].(string)
@@ -825,12 +834,64 @@ func main() {
 	ctx, cancelCtx = chromedp.NewContext(ac)
 
 	setupListener(ctx)
+	// Start background cookie polling
+	go func() {
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-doneChan:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				var cookies []*network.Cookie
+				err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
+					var err error
+					cookies, err = storage.GetCookies().Do(c)
+					return err
+				}))
+				if err == nil {
+					mu.Lock()
+					for _, cookie := range cookies {
+						nameLower := strings.ToLower(cookie.Name)
+						if nameLower == "prelogin-cookie" {
+							preloginCookie = cookie.Value
+						} else if nameLower == "portal-userauthcookie" {
+							portalUserauthcookie = cookie.Value
+						} else if nameLower == "portal-prelogonuserauthcookie" {
+							portalPrelogonuserauthcookie = cookie.Value
+						} else if nameLower == "saml-username" {
+							samlUsername = cookie.Value
+						} else if samlUsername == "" && (strings.Contains(nameLower, "username") || nameLower == "user" || nameLower == "login" || nameLower == "email") {
+							samlUsername = cookie.Value
+						}
+					}
+					hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
+					if verbose > 1 {
+						fmt.Fprintf(os.Stderr, "[DEBUG COOKIES] hasCookie=%v, samlUsername=%q, postAuthPageReached=%v\n", hasCookie, samlUsername, postAuthPageReached)
+						for _, cookie := range cookies {
+							fmt.Fprintf(os.Stderr, "  Cookie %s = %s\n", cookie.Name, cookie.Value)
+						}
+					}
+					if hasCookie && (samlUsername != "" || postAuthPageReached) {
+						success = true
+						mu.Unlock()
+						closeOnce()
+						return
+					}
+					mu.Unlock()
+				}
+			}
+		}
+	}()
+
 	runErr := chromedp.Run(ctx,
 		network.Enable(),
 		chromedp.Navigate(targetURL),
 	)
 
-	if runErr != nil {
+	if runErr != nil && !success {
 		log.Fatalf("Error running remote browser: %v", runErr)
 	}
 
