@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -230,7 +231,8 @@ func printHelp() {
 		"usage: gp-saml-gui [-h] [--no-verify] [-C COOKIES | -K] [-p | -g] [-c CERT]",
 		"                   [--key KEY] [-v] [-q] [-x | -P | -S | -E] [-u]",
 		"                   [--clientos {Windows,Linux,Mac}] [-f EXTRA] [--headless]",
-		"                   [--no-system-profile] server [openconnect_extra [openconnect_extra ...]]",
+		"                   [--no-system-profile] [-d] [--remote-debugging-port PORT]",
+		"                   server [openconnect_extra [openconnect_extra ...]]",
 		"",
 		"positional arguments:",
 		"  server                GlobalProtect server (portal or gateway)",
@@ -260,6 +262,8 @@ func printHelp() {
 		"  --no-proxy            Disable system proxy settings",
 		"  --headless            Run the browser in headless mode",
 		"  --no-system-profile   Disable using the system's default browser profile directory",
+		"  -d, --remote-debug    Connect to an existing browser instance with remote debugging enabled",
+		"  --remote-debugging-port PORT Port for remote debugging (default: 9222)",
 	}
 	for _, line := range helpLines {
 		fmt.Println(line)
@@ -287,6 +291,8 @@ func main() {
 		noProxy             bool
 		headless            bool
 		useSystemProfile    = true
+		remoteDebug         bool
+		remoteDebugPort     = 9222
 		openconnectExtra    []string
 	)
 
@@ -421,6 +427,25 @@ func main() {
 				useSystemProfile = true
 			case "--no-system-profile":
 				useSystemProfile = false
+			case "-d", "--remote-debug":
+				remoteDebug = true
+			case "--remote-debugging-port":
+				remoteDebug = true
+				var portStr string
+				if hasValue {
+					portStr = value
+				} else {
+					i++
+					if i >= len(args) {
+						log.Fatal("Option --remote-debugging-port requires an argument")
+					}
+					portStr = args[i]
+				}
+				p, err := strconv.Atoi(portStr)
+				if err != nil {
+					log.Fatalf("Invalid port value: %s", portStr)
+				}
+				remoteDebugPort = p
 			default:
 				log.Fatalf("Unknown flag: %s", arg)
 			}
@@ -827,12 +852,85 @@ func main() {
 		}
 	}()
 
-	usingSystem := useSystemProfile
-	ac, c, cAlloc, cCtx, initErr := initBrowser(usingSystem)
-
+	var initErr error
 	var runErr error
+
+	if remoteDebug {
+		browserPath, err := findBrowser()
+		var launchCmd string
+		var inspectURI string
+		if err == nil {
+			browserName := filepath.Base(browserPath)
+			inspectURI = "chrome://inspect/#remote-debugging"
+			if strings.Contains(strings.ToLower(browserName), "edge") {
+				inspectURI = "edge://inspect/#remote-debugging"
+			} else if strings.Contains(strings.ToLower(browserName), "brave") {
+				inspectURI = "brave://inspect/#remote-debugging"
+			}
+
+			// Format a helper run command for the user
+			switch runtime.GOOS {
+			case "windows":
+				launchCmd = fmt.Sprintf("start %s --remote-debugging-port=%d", browserName, remoteDebugPort)
+			case "darwin":
+				if strings.Contains(strings.ToLower(browserName), "chrome") {
+					launchCmd = fmt.Sprintf("open -a \"Google Chrome\" --args --remote-debugging-port=%d", remoteDebugPort)
+				} else if strings.Contains(strings.ToLower(browserName), "edge") {
+					launchCmd = fmt.Sprintf("open -a \"Microsoft Edge\" --args --remote-debugging-port=%d", remoteDebugPort)
+				} else {
+					launchCmd = fmt.Sprintf("%q --remote-debugging-port=%d", browserPath, remoteDebugPort)
+				}
+			default: // Linux
+				launchCmd = fmt.Sprintf("%s --remote-debugging-port=%d", browserName, remoteDebugPort)
+			}
+		} else {
+			inspectURI = "chrome://inspect/#remote-debugging"
+			launchCmd = fmt.Sprintf("<browser-executable> --remote-debugging-port=%d", remoteDebugPort)
+		}
+
+		fmt.Fprintln(os.Stderr, "=== REMOTE DEBUGGING MODE ===")
+		fmt.Fprintf(os.Stderr, "Please ensure your browser is running with remote debugging enabled on port %d.\n", remoteDebugPort)
+		fmt.Fprintf(os.Stderr, "Command to run:\n  %s\n\n", launchCmd)
+		fmt.Fprintf(os.Stderr, "You can verify the connection status or configure port forwarding by visiting:\n  %s\n\n", inspectURI)
+
+		for {
+			fmt.Fprintf(os.Stderr, "Checking connection to 127.0.0.1:%d...\n", remoteDebugPort)
+			if checkBrowserConnection(remoteDebugPort) {
+				fmt.Fprintln(os.Stderr, "Success! Connected to browser.")
+				break
+			}
+
+			fmt.Fprintf(os.Stderr, "Error: Could not connect to browser debugging port on 127.0.0.1:%d.\n", remoteDebugPort)
+			fmt.Fprint(os.Stderr, "Would you like to try again? [Y/n]: ")
+			var response string
+			_, scanErr := fmt.Scanln(&response)
+			if scanErr != nil {
+				// If scanning fails (e.g. empty line/enter), treat it as "yes"
+				response = "y"
+			}
+			response = strings.ToLower(strings.TrimSpace(response))
+			if response == "n" || response == "no" {
+				fmt.Fprintln(os.Stderr, "Exiting.")
+				os.Exit(1)
+			}
+		}
+
+		devtoolsWsURL := fmt.Sprintf("ws://127.0.0.1:%d", remoteDebugPort)
+		var ac context.Context
+		ac, cancelAlloc = chromedp.NewRemoteAllocator(context.Background(), devtoolsWsURL)
+		ctx, cancelCtx = chromedp.NewContext(ac)
+	} else {
+		usingSystem := useSystemProfile
+		_, c, cAlloc, cCtx, err := initBrowser(usingSystem)
+		initErr = err
+		if initErr == nil {
+			ctx = c
+			cancelAlloc = cAlloc
+			cancelCtx = cCtx
+		}
+	}
+
 	if initErr == nil {
-		_, ctx, cancelAlloc, cancelCtx = ac, c, cAlloc, cCtx
 		setupListener(ctx)
 		runErr = chromedp.Run(ctx,
 			network.Enable(),
@@ -841,7 +939,7 @@ func main() {
 	}
 
 	if initErr != nil || runErr != nil {
-		if usingSystem {
+		if !remoteDebug && useSystemProfile {
 			fmt.Fprintln(os.Stderr, "WARNING: Failed to start browser with system profile (likely because the browser is already running).")
 			fmt.Fprintln(os.Stderr, "Falling back to the custom persistent profile...")
 			if cancelCtx != nil {
@@ -851,12 +949,14 @@ func main() {
 				cancelAlloc()
 			}
 
-			usingSystem = false
-			ac, c, cAlloc, cCtx, initErr = initBrowser(false)
+			_, c, cAlloc, cCtx, err := initBrowser(false)
+			initErr = err
 			if initErr != nil {
 				log.Fatalf("Error initializing fallback browser: %v", initErr)
 			}
-			_, ctx, cancelAlloc, cancelCtx = ac, c, cAlloc, cCtx
+			ctx = c
+			cancelAlloc = cAlloc
+			cancelCtx = cCtx
 			setupListener(ctx)
 			runErr = chromedp.Run(ctx,
 				network.Enable(),
@@ -990,4 +1090,14 @@ func mapSlice(slice []string, f func(string) string) []string {
 		res[i] = f(v)
 	}
 	return res
+}
+
+func checkBrowserConnection(port int) bool {
+	client := &http.Client{Timeout: 1 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", port))
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == 200
 }
