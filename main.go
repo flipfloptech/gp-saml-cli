@@ -552,9 +552,14 @@ func main() {
 			case *network.EventRequestWillBeSent:
 				mu.Lock()
 
-				// Check for custom protocol scheme redirect
 				urlStr := ev.Request.URL
 				lowerURL := strings.ToLower(urlStr)
+
+				if verbose > 1 {
+					fmt.Fprintf(os.Stderr, "[REQUEST] Sending request to %s\n", urlStr)
+				}
+
+				// Check for custom protocol scheme redirect
 				var base64Part string
 				if strings.HasPrefix(lowerURL, "globalprotectcallback://") {
 					base64Part = urlStr[len("globalprotectcallback://"):]
@@ -563,6 +568,9 @@ func main() {
 				}
 
 				if base64Part != "" {
+					if verbose > 0 {
+						fmt.Fprintf(os.Stderr, "[SAML] Detected custom callback URL: %s\n", urlStr)
+					}
 					decodedPart, err := url.QueryUnescape(base64Part)
 					if err == nil {
 						base64Part = decodedPart
@@ -576,6 +584,9 @@ func main() {
 					}
 
 					if decodeErr == nil {
+						if verbose > 1 {
+							fmt.Fprintf(os.Stderr, "[SAML] Decoded callback HTML: %s\n", string(htmlBytes))
+						}
 						comments := findHTMLComments(string(htmlBytes))
 						for _, comment := range comments {
 							tags := parseSAMLTagsFromComment(comment)
@@ -590,6 +601,10 @@ func main() {
 									portalPrelogonuserauthcookie = v
 								}
 							}
+						}
+					} else {
+						if verbose > 0 {
+							fmt.Fprintf(os.Stderr, "[SAML] Failed to decode base64 callback: %v\n", decodeErr)
 						}
 					}
 				}
