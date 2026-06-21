@@ -22,7 +22,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/chromedp"
 )
@@ -486,7 +488,16 @@ func main() {
 			},
 		}
 
-		resp, err := client.PostForm(endpointURL, postData)
+		req, err := http.NewRequest("POST", endpointURL, strings.NewReader(postData.Encode()))
+		if err != nil {
+			log.Fatalf("Error creating prelogin request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if userAgent != "" {
+			req.Header.Set("User-Agent", userAgent)
+		}
+
+		resp, err := client.Do(req)
 		if err != nil {
 			log.Fatalf("Error querying prelogin endpoint: %v", err)
 		}
@@ -581,6 +592,73 @@ func main() {
 	setupListener := func(c context.Context) {
 		chromedp.ListenTarget(c, func(ev interface{}) {
 			switch ev := ev.(type) {
+			case *page.EventFrameRequestedNavigation:
+				mu.Lock()
+				urlStr := ev.URL
+				lowerURL := strings.ToLower(urlStr)
+
+				if verbose > 1 {
+					fmt.Fprintf(os.Stderr, "[PAGE_NAV] Frame requested navigation to %s\n", urlStr)
+				}
+
+				var base64Part string
+				if strings.HasPrefix(lowerURL, "globalprotectcallback://") {
+					base64Part = urlStr[len("globalprotectcallback://"):]
+				} else if strings.HasPrefix(lowerURL, "globalprotectcallback:") {
+					base64Part = urlStr[len("globalprotectcallback:"):]
+				}
+
+				if base64Part != "" {
+					if verbose > 0 {
+						fmt.Fprintf(os.Stderr, "[SAML] Detected custom callback URL in navigation: %s\n", urlStr)
+					}
+					decodedPart, err := url.QueryUnescape(base64Part)
+					if err == nil {
+						base64Part = decodedPart
+					}
+					base64Part = strings.TrimRight(base64Part, "/")
+					base64Part = strings.TrimSpace(base64Part)
+
+					htmlBytes, decodeErr := base64.StdEncoding.DecodeString(base64Part)
+					if decodeErr != nil {
+						htmlBytes, decodeErr = base64.URLEncoding.DecodeString(base64Part)
+					}
+
+					if decodeErr == nil {
+						if verbose > 1 {
+							fmt.Fprintf(os.Stderr, "[SAML] Decoded callback HTML: %s\n", string(htmlBytes))
+						}
+						comments := findHTMLComments(string(htmlBytes))
+						for _, comment := range comments {
+							tags := parseSAMLTagsFromComment(comment)
+							for k, v := range tags {
+								if k == "saml-username" {
+									samlUsername = v
+								} else if k == "prelogin-cookie" {
+									preloginCookie = v
+								} else if k == "portal-userauthcookie" {
+									portalUserauthcookie = v
+								} else if k == "portal-prelogonuserauthcookie" {
+									portalPrelogonuserauthcookie = v
+								}
+							}
+						}
+					} else {
+						if verbose > 0 {
+							fmt.Fprintf(os.Stderr, "[SAML] Failed to decode base64 callback: %v\n", decodeErr)
+						}
+					}
+				}
+
+				hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
+				if hasCookie && (samlUsername != "" || postAuthPageReached) {
+					success = true
+					mu.Unlock()
+					closeOnce()
+				} else {
+					mu.Unlock()
+				}
+
 			case *network.EventRequestWillBeSent:
 				mu.Lock()
 
@@ -883,6 +961,8 @@ func main() {
 	setupListener(ctx)
 	runErr := chromedp.Run(ctx,
 		network.Enable(),
+		emulation.SetUserAgentOverride(userAgent),
+		page.Enable(),
 		chromedp.Navigate(targetURL),
 	)
 
@@ -905,12 +985,16 @@ func main() {
 					return
 				}
 				var cookies []*network.Cookie
-				err := chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
+				_ = chromedp.Run(ctx, chromedp.ActionFunc(func(c context.Context) error {
 					var err error
 					cookies, err = storage.GetCookies().Do(c)
 					return err
 				}))
-				if err == nil {
+
+				var htmlContent string
+				_ = chromedp.Run(ctx, chromedp.Evaluate(`document.documentElement.outerHTML`, &htmlContent))
+
+				if len(cookies) > 0 || htmlContent != "" {
 					mu.Lock()
 					for _, cookie := range cookies {
 						nameLower := strings.ToLower(cookie.Name)
@@ -926,11 +1010,30 @@ func main() {
 							samlUsername = cookie.Value
 						}
 					}
+					if htmlContent != "" {
+						comments := findHTMLComments(htmlContent)
+						for _, comment := range comments {
+							tags := parseSAMLTagsFromComment(comment)
+							for k, v := range tags {
+								if k == "saml-username" {
+									samlUsername = v
+								} else if k == "prelogin-cookie" {
+									preloginCookie = v
+								} else if k == "portal-userauthcookie" {
+									portalUserauthcookie = v
+								} else if k == "portal-prelogonuserauthcookie" {
+									portalPrelogonuserauthcookie = v
+								}
+							}
+						}
+					}
 					hasCookie := preloginCookie != "" || portalUserauthcookie != "" || portalPrelogonuserauthcookie != ""
 					if verbose > 1 {
 						fmt.Fprintf(os.Stderr, "[DEBUG COOKIES] hasCookie=%v, samlUsername=%q, postAuthPageReached=%v\n", hasCookie, samlUsername, postAuthPageReached)
-						for _, cookie := range cookies {
-							fmt.Fprintf(os.Stderr, "  Cookie %s = %s\n", cookie.Name, cookie.Value)
+						if len(cookies) > 0 {
+							for _, cookie := range cookies {
+								fmt.Fprintf(os.Stderr, "  Cookie %s = %s\n", cookie.Name, cookie.Value)
+							}
 						}
 					}
 					if hasCookie && (samlUsername != "" || postAuthPageReached) {
