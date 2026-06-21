@@ -230,7 +230,7 @@ func printHelp() {
 		"usage: gp-saml-gui [-h] [--no-verify] [-C COOKIES | -K] [-p | -g] [-c CERT]",
 		"                   [--key KEY] [-v] [-q] [-x | -P | -S | -E] [-u]",
 		"                   [--clientos {Windows,Linux,Mac}] [-f EXTRA] [--headless]",
-		"                   [--use-system-profile] server [openconnect_extra [openconnect_extra ...]]",
+		"                   [--no-system-profile] server [openconnect_extra [openconnect_extra ...]]",
 		"",
 		"positional arguments:",
 		"  server                GlobalProtect server (portal or gateway)",
@@ -259,7 +259,7 @@ func printHelp() {
 		"  --user-agent UA       Use the provided string as the HTTP User-Agent header",
 		"  --no-proxy            Disable system proxy settings",
 		"  --headless            Run the browser in headless mode",
-		"  --use-system-profile  Use the system's default browser profile directory",
+		"  --no-system-profile   Disable using the system's default browser profile directory",
 	}
 	for _, line := range helpLines {
 		fmt.Println(line)
@@ -286,7 +286,7 @@ func main() {
 		userAgent           = "PAN GlobalProtect"
 		noProxy             bool
 		headless            bool
-		useSystemProfile    bool
+		useSystemProfile    = true
 		openconnectExtra    []string
 	)
 
@@ -419,6 +419,8 @@ func main() {
 				headless = true
 			case "--use-system-profile":
 				useSystemProfile = true
+			case "--no-system-profile":
+				useSystemProfile = false
 			default:
 				log.Fatalf("Unknown flag: %s", arg)
 			}
