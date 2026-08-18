@@ -1,7 +1,11 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -157,5 +161,128 @@ func TestBuildOpenconnectArgs(t *testing.T) {
 				t.Errorf("buildOpenconnectArgs() = %v; expected %v", result, test.expected)
 			}
 		})
+	}
+}
+
+func TestGetWebSocketURLFromDevToolsActivePortFiles(t *testing.T) {
+	dir := t.TempDir()
+	portFile := filepath.Join(dir, "DevToolsActivePort")
+	if err := os.WriteFile(portFile, []byte("9222\n/devtools/browser/test-id\n"), 0600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	wsURL, ok := getWebSocketURLFromDevToolsActivePortFiles([]string{portFile}, 9222)
+	if !ok {
+		t.Fatal("getWebSocketURLFromDevToolsActivePortFiles() did not find matching file")
+	}
+
+	const want = "ws://127.0.0.1:9222/devtools/browser/test-id"
+	if wsURL != want {
+		t.Fatalf("getWebSocketURLFromDevToolsActivePortFiles() = %q; expected %q", wsURL, want)
+	}
+}
+
+func TestGetWebSocketURLFromDevToolsActivePortFilesIgnoresMismatchedPort(t *testing.T) {
+	dir := t.TempDir()
+	portFile := filepath.Join(dir, "DevToolsActivePort")
+	if err := os.WriteFile(portFile, []byte("9333\n/devtools/browser/test-id\n"), 0600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	wsURL, ok := getWebSocketURLFromDevToolsActivePortFiles([]string{portFile}, 9222)
+	if ok {
+		t.Fatalf("getWebSocketURLFromDevToolsActivePortFiles() unexpectedly returned %q", wsURL)
+	}
+}
+
+func TestGetCandidateActivePortPathsLinuxIncludesBraveOrigin(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux-specific DevToolsActivePort path")
+	}
+
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("UserConfigDir() error = %v", err)
+	}
+
+	want := filepath.Join(configDir, "BraveSoftware", "Brave-Origin", "DevToolsActivePort")
+	for _, candidate := range getCandidateActivePortPaths() {
+		if candidate == want {
+			return
+		}
+	}
+
+	t.Fatalf("getCandidateActivePortPaths() did not include %q", want)
+}
+
+func TestParsePortalGateways(t *testing.T) {
+	input := []byte(`
+		<policy>
+			<user-email>user@example.com</user-email>
+			<gateways>
+				<external>
+					<list>
+						<entry name="gw2.example.com">
+							<description>Beta</description>
+						</entry>
+						<entry name="gw1.example.com">
+							<description>Alpha</description>
+						</entry>
+					</list>
+				</external>
+			</gateways>
+			<gateways6>
+				<external>
+					<list>
+						<entry name="gw2.example.com">
+							<description>Beta</description>
+						</entry>
+					</list>
+				</external>
+			</gateways6>
+		</policy>
+	`)
+
+	gateways, userEmail, err := parsePortalGateways(input)
+	if err != nil {
+		t.Fatalf("parsePortalGateways() error = %v", err)
+	}
+
+	if userEmail != "user@example.com" {
+		t.Fatalf("parsePortalGateways() userEmail = %q; expected %q", userEmail, "user@example.com")
+	}
+
+	want := []PortalGateway{
+		{Host: "gw1.example.com", Description: "Alpha"},
+		{Host: "gw2.example.com", Description: "Beta"},
+	}
+	if !reflect.DeepEqual(gateways, want) {
+		t.Fatalf("parsePortalGateways() = %#v; expected %#v", gateways, want)
+	}
+}
+
+func TestParsePortalGatewaysRejectsUnexpectedRoot(t *testing.T) {
+	_, _, err := parsePortalGateways([]byte(`<html></html>`))
+	if err == nil {
+		t.Fatal("parsePortalGateways() unexpectedly succeeded")
+	}
+}
+
+func TestFormatPortalGatewayList(t *testing.T) {
+	output := formatPortalGatewayList([]PortalGateway{
+		{Host: "gw1.example.com", Description: "Alpha"},
+		{Host: "gw2.example.com"},
+	})
+
+	for _, want := range []string{
+		"Portal mode discovered these gateways:",
+		"Alpha => gw1.example.com",
+		"gw2.example.com",
+		"Reconnect in the default gateway mode",
+		"gp-saml-cli gw1.example.com",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("formatPortalGatewayList() output missing %q in %q", want, output)
+		}
 	}
 }

@@ -10,11 +10,11 @@ tasks:
       - task: build
 
   build:
-    desc: Build the gp-saml-gui executable
+    desc: Build the gp-saml-cli executable
     cmds:
-      - go build -o gp-saml-gui{{.EXE}} main.go
+      - go build -o gp-saml-cli{{.EXE}} .
     generates:
-      - gp-saml-gui{{.EXE}}
+      - gp-saml-cli{{.EXE}}
 
   test:
     desc: Run unit tests
@@ -30,4 +30,4 @@ tasks:
     desc: Clean build artifacts
     cmds:
       - go clean
-      - rm -f gp-saml-gui gp-saml-gui.exe
+      - rm -f gp-saml-cli gp-saml-cli.exe gp-saml-gui gp-saml-gui.exe

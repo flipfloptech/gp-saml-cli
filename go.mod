@@ -1,4 +1,4 @@
-module github.com/dlenski/gp-saml-gui
+module github.com/dlenski/gp-saml-cli
 
 go 1.26.4
 

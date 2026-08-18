@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,25 @@ type PreloginResponse struct {
 	Msg            string   `xml:"msg"`
 	SamlAuthMethod string   `xml:"saml-auth-method"`
 	SamlRequest    string   `xml:"saml-request"`
+}
+
+type PortalPolicy struct {
+	XMLName                      xml.Name             `xml:"policy"`
+	UserEmail                    string               `xml:"user-email"`
+	PortalUserauthcookie         string               `xml:"portal-userauthcookie"`
+	PortalPrelogonuserauthcookie string               `xml:"portal-prelogonuserauthcookie"`
+	Gateways                     []PortalGatewayEntry `xml:"gateways>external>list>entry"`
+	Gateways6                    []PortalGatewayEntry `xml:"gateways6>external>list>entry"`
+}
+
+type PortalGatewayEntry struct {
+	Name        string `xml:"name,attr"`
+	Description string `xml:"description"`
+}
+
+type PortalGateway struct {
+	Host        string
+	Description string
 }
 
 var commentRegex = regexp.MustCompile(`<!--([\s\S]*?)-->`)
@@ -77,14 +97,62 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func expandHome(path string) string {
-	if strings.HasPrefix(path, "~") {
-		home, err := os.UserHomeDir()
-		if err == nil {
-			return filepath.Join(home, path[1:])
+func parsePortalGateways(body []byte) ([]PortalGateway, string, error) {
+	var policy PortalPolicy
+	if err := xml.Unmarshal(body, &policy); err != nil {
+		return nil, "", err
+	}
+	if policy.XMLName.Local != "policy" {
+		return nil, "", fmt.Errorf("unexpected portal config root element %q", policy.XMLName.Local)
+	}
+
+	entries := append(append([]PortalGatewayEntry{}, policy.Gateways...), policy.Gateways6...)
+	seen := make(map[string]bool, len(entries))
+	gateways := make([]PortalGateway, 0, len(entries))
+	for _, entry := range entries {
+		host := strings.TrimSpace(entry.Name)
+		description := strings.TrimSpace(entry.Description)
+		if host == "" {
+			continue
+		}
+
+		key := host + "\x00" + description
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		gateways = append(gateways, PortalGateway{Host: host, Description: description})
+	}
+
+	sort.Slice(gateways, func(i, j int) bool {
+		if gateways[i].Description == gateways[j].Description {
+			return gateways[i].Host < gateways[j].Host
+		}
+		if gateways[i].Description == "" {
+			return false
+		}
+		if gateways[j].Description == "" {
+			return true
+		}
+		return gateways[i].Description < gateways[j].Description
+	})
+
+	return gateways, strings.TrimSpace(policy.UserEmail), nil
+}
+
+func formatPortalGatewayList(gateways []PortalGateway) string {
+	var builder strings.Builder
+	builder.WriteString("Portal mode discovered these gateways:\n")
+	for _, gateway := range gateways {
+		if gateway.Description != "" {
+			fmt.Fprintf(&builder, "  %s => %s\n", gateway.Description, gateway.Host)
+		} else {
+			fmt.Fprintf(&builder, "  %s\n", gateway.Host)
 		}
 	}
-	return path
+	builder.WriteString("\nReconnect in the default gateway mode using one of the hosts above. Example:\n")
+	fmt.Fprintf(&builder, "  gp-saml-cli %s\n", gateways[0].Host)
+	return builder.String()
 }
 
 func findBrowser() (string, error) {
@@ -156,21 +224,21 @@ func findBrowser() (string, error) {
 
 func printHelp() {
 	helpLines := []string{
-		"usage: gp-saml-gui [-h] [--no-verify] [-p | -g] [-c CERT] [--key KEY]",
+		"usage: gp-saml-cli [-h] [--no-verify] [-g | -p] [-c CERT] [--key KEY]",
 		"                   [-v] [-q] [-u] [--clientos {Windows,Linux,Mac}]",
 		"                   [-f EXTRA] [--remote-debugging-port PORT] server",
 		"                   [openconnect_extra [openconnect_extra ...]]",
 		"",
 		"positional arguments:",
-		"  server                GlobalProtect server (portal or gateway)",
+		"  server                GlobalProtect server (gateway by default; use --portal for portals)",
 		"  openconnect_extra     Extra arguments to include in output OpenConnect command-line",
 		"",
 		"options:",
 		"  -h, --help            show this help message and exit",
 		"  --no-verify           Ignore invalid server certificate",
 		"  -i, --ignore-redirects Use specified gateway hostname as server, ignoring redirects",
-		"  -g, --gateway         SAML auth to gateway",
-		"  -p, --portal          SAML auth to portal (default)",
+		"  -g, --gateway         SAML auth to gateway (default)",
+		"  -p, --portal          SAML auth to portal and list available gateways",
 		"  -c, --cert CERT       PEM file containing client certificate (and optionally private key)",
 		"  -k, --key KEY         PEM file containing client private key",
 		"  -v, --verbose         Increase verbosity of explanatory output (can be specified multiple times)",
@@ -182,7 +250,7 @@ func printHelp() {
 		"  --user-agent UA       Use the provided string as the HTTP User-Agent header",
 		"  --no-proxy            Disable system proxy settings",
 		"  --remote-debugging-port PORT Port for browser remote debugging (default: 9222)",
-		"  --debug [FILE]        Enable debug logging to file (default: gp-saml-gui.log)",
+		"  --debug [FILE]        Enable debug logging to file (default: gp-saml-cli.log)",
 	}
 	for _, line := range helpLines {
 		fmt.Println(line)
@@ -192,7 +260,7 @@ func printHelp() {
 func main() {
 	var (
 		server              string
-		gateway             bool
+		gateway             = true
 		noVerify            bool
 		ignoreRedirects     bool
 		certFile            string
@@ -338,7 +406,7 @@ func main() {
 						i++
 						debugFile = args[i]
 					} else {
-						debugFile = "gp-saml-gui.log"
+						debugFile = "gp-saml-cli.log"
 					}
 				}
 			default:
@@ -422,9 +490,9 @@ func main() {
 	}
 
 	// Determine interface
-	interfaceName := "portal"
-	if gateway {
-		interfaceName = "gateway"
+	interfaceName := "gateway"
+	if !gateway {
+		interfaceName = "portal"
 	}
 
 	var samlMethod, redirectURI, htmlContent string
@@ -433,9 +501,9 @@ func main() {
 		samlMethod = "URI"
 		redirectURI = server
 	} else {
-		endpointPath := "global-protect/prelogin.esp"
-		if gateway {
-			endpointPath = "ssl-vpn/prelogin.esp"
+		endpointPath := "ssl-vpn/prelogin.esp"
+		if !gateway {
+			endpointPath = "global-protect/prelogin.esp"
 		}
 		endpointURL := fmt.Sprintf("https://%s/%s", server, endpointPath)
 
@@ -492,7 +560,11 @@ func main() {
 
 		if preResp.Status != "" && preResp.Status != "Success" {
 			if preResp.Msg != "" && strings.Contains(preResp.Msg, "does not exist") {
-				log.Fatalf("%s interface does not exist; specify another", interfaceName)
+				otherInterfaceFlag := "--gateway"
+				if gateway {
+					otherInterfaceFlag = "--portal"
+				}
+				log.Fatalf("%s interface does not exist; specify %s instead", interfaceName, otherInterfaceFlag)
 			} else {
 				log.Fatalf("Error in %s prelogin response: %s", interfaceName, preResp.Msg)
 			}
@@ -548,6 +620,8 @@ func main() {
 		preloginCookie               string
 		portalUserauthcookie         string
 		portalPrelogonuserauthcookie string
+		portalGateways               []PortalGateway
+		portalUserEmail              string
 		redirectedServer             string
 		success                      bool
 		mu                           sync.Mutex
@@ -898,14 +972,20 @@ func main() {
 	fmt.Fprintf(os.Stderr, "Command to run:\n  %s\n\n", launchCmd)
 	fmt.Fprintf(os.Stderr, "You can verify the connection status or configure port forwarding by visiting:\n  %s\n\n", inspectURI)
 
+	var devtoolsWsURL string
 	for {
 		fmt.Fprintf(os.Stderr, "Checking connection to 127.0.0.1:%d...\n", remoteDebugPort)
-		if checkBrowserConnection(remoteDebugPort) {
-			fmt.Fprintln(os.Stderr, "Success! Connected to browser.")
-			break
-		}
+		if !checkBrowserConnection(remoteDebugPort) {
+			fmt.Fprintf(os.Stderr, "Error: Could not connect to browser debugging port on 127.0.0.1:%d.\n", remoteDebugPort)
+		} else {
+			devtoolsWsURL, err = getBrowserWebSocketURL(remoteDebugPort)
+			if err == nil {
+				fmt.Fprintln(os.Stderr, "Success! Connected to browser.")
+				break
+			}
 
-		fmt.Fprintf(os.Stderr, "Error: Could not connect to browser debugging port on 127.0.0.1:%d.\n", remoteDebugPort)
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		}
 		fmt.Fprint(os.Stderr, "Would you like to try again? [Y/n]: ")
 		var response string
 		_, scanErr := fmt.Scanln(&response)
@@ -920,10 +1000,6 @@ func main() {
 		}
 	}
 
-	devtoolsWsURL, err := getBrowserWebSocketURL(remoteDebugPort)
-	if err != nil {
-		log.Fatalf("Error resolving WebSocket debugger URL: %v", err)
-	}
 	if verbose > 1 {
 		fmt.Fprintf(os.Stderr, "Connecting to browser WebSocket URL: %s\n", devtoolsWsURL)
 	}
@@ -1023,7 +1099,6 @@ func main() {
 
 	select {
 	case <-doneChan:
-		cancelCtx()
 	case <-ctx.Done():
 		if !success {
 			fmt.Fprintln(os.Stderr, "Login window closed by user.")
@@ -1033,6 +1108,32 @@ func main() {
 
 	if !success {
 		log.Fatal("Login window closed without producing SAML cookies.")
+	}
+
+	finalServer := server
+	if !ignoreRedirects && redirectedServer != "" {
+		finalServer = redirectedServer
+	}
+
+	if interfaceName == "portal" {
+		var pageXML string
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`document.documentElement.outerHTML`, &pageXML)); err == nil && pageXML != "" {
+			portalGateways, portalUserEmail, err = parsePortalGateways([]byte(pageXML))
+			if err != nil && verbose > 1 {
+				fmt.Fprintf(os.Stderr, "[PORTAL] Failed to parse portal config: %v\n", err)
+			}
+		}
+
+		if len(portalGateways) == 0 {
+			log.Fatal("Portal mode did not return any gateways. Retry against a portal host or fall back to a known gateway host.")
+		}
+
+		if verbose > 0 && portalUserEmail != "" && samlUsername != "" && !strings.EqualFold(portalUserEmail, samlUsername) {
+			fmt.Fprintf(os.Stderr, "Portal config reported user %q.\n", portalUserEmail)
+		}
+
+		fmt.Println(formatPortalGatewayList(portalGateways))
+		return
 	}
 
 	if samlUsername == "" {
@@ -1046,11 +1147,6 @@ func main() {
 			}
 			samlUsername = strings.TrimSpace(input)
 		}
-	}
-
-	finalServer := server
-	if !ignoreRedirects && redirectedServer != "" {
-		finalServer = redirectedServer
 	}
 
 	var cookieName, cookieVal string
@@ -1161,44 +1257,71 @@ func getCandidateActivePortPaths() []string {
 			filepath.Join(configDir, "microsoft-edge", "DevToolsActivePort"),
 			filepath.Join(configDir, "google-chrome", "DevToolsActivePort"),
 			filepath.Join(configDir, "BraveSoftware", "Brave-Browser", "DevToolsActivePort"),
+			filepath.Join(configDir, "BraveSoftware", "Brave-Origin", "DevToolsActivePort"),
 			filepath.Join(configDir, "chromium", "DevToolsActivePort"),
 		}
 	}
 	return paths
 }
 
-func getBrowserWebSocketURL(port int) (string, error) {
-	// Try standard endpoint first
-	client := &http.Client{Timeout: 1 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", port))
-	if err == nil && resp.StatusCode == 200 {
-		defer resp.Body.Close()
-		var data struct {
-			WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&data); err == nil && data.WebSocketDebuggerURL != "" {
-			return data.WebSocketDebuggerURL, nil
-		}
-	}
-
-	// Fallback: search for DevToolsActivePort files
-	candidates := getCandidateActivePortPaths()
+func getWebSocketURLFromDevToolsActivePortFiles(candidates []string, port int) (string, bool) {
 	for _, p := range candidates {
 		content, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
 		lines := strings.Split(strings.ReplaceAll(string(content), "\r", ""), "\n")
-		if len(lines) >= 2 {
-			filePortStr := strings.TrimSpace(lines[0])
-			filePort, err := strconv.Atoi(filePortStr)
-			if err == nil && filePort == port {
-				path := strings.TrimSpace(lines[1])
-				return fmt.Sprintf("ws://127.0.0.1:%d%s", port, path), nil
+		if len(lines) < 2 {
+			continue
+		}
+
+		filePortStr := strings.TrimSpace(lines[0])
+		filePort, err := strconv.Atoi(filePortStr)
+		if err != nil || filePort != port {
+			continue
+		}
+
+		path := strings.TrimSpace(lines[1])
+		if path == "" {
+			continue
+		}
+
+		return fmt.Sprintf("ws://127.0.0.1:%d%s", port, path), true
+	}
+
+	return "", false
+}
+
+func getBrowserWebSocketURL(port int) (string, error) {
+	var probeErrors []string
+
+	// Try standard endpoint first
+	client := &http.Client{Timeout: 1 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", port))
+	if err != nil {
+		probeErrors = append(probeErrors, fmt.Sprintf("/json/version request failed: %v", err))
+	} else {
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			var data struct {
+				WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
 			}
+			if err := json.NewDecoder(resp.Body).Decode(&data); err == nil && data.WebSocketDebuggerURL != "" {
+				return data.WebSocketDebuggerURL, nil
+			} else if err != nil {
+				probeErrors = append(probeErrors, fmt.Sprintf("/json/version decode failed: %v", err))
+			} else {
+				probeErrors = append(probeErrors, "/json/version response did not include webSocketDebuggerUrl")
+			}
+		} else {
+			probeErrors = append(probeErrors, fmt.Sprintf("/json/version returned HTTP %d", resp.StatusCode))
 		}
 	}
 
-	// Default fallback
-	return fmt.Sprintf("ws://127.0.0.1:%d", port), nil
+	// Fallback: search for DevToolsActivePort files
+	if wsURL, ok := getWebSocketURLFromDevToolsActivePortFiles(getCandidateActivePortPaths(), port); ok {
+		return wsURL, nil
+	}
+
+	return "", fmt.Errorf("could not resolve browser WebSocket debugger URL on 127.0.0.1:%d (%s)", port, strings.Join(probeErrors, "; "))
 }
